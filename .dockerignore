@@ -1,0 +1,19 @@
+# Allowlist. The image is built from these paths and nothing else, so the build context stays
+# small (no references/, builds/ or node_modules/) and nothing private can be copied in by a
+# careless `COPY . .`. To use a new path in the Dockerfile, add it here first.
+*
+
+!daemon/
+!web/
+!scripts/version.sh
+!startos/versions/current.ts
+
+# …minus what those directories build locally. The dashboard bundle reaches the daemon from
+# the `web` stage, never from a stale local copy.
+web/node_modules
+web/dist
+web/.svelte-kit
+daemon/bin
+daemon/internal/webui/dist
+**/.DS_Store
+**/*.swp

@@ -1,0 +1,113 @@
+name: CI
+
+# The gate for every pull request and for main and release tags: each part of the repo is
+# checked the way its own tooling checks it, and the service image is built for all three
+# architectures. Nothing is published from here; releases are built and signed by hand
+# (see the Makefile).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+# No repository secrets are used anywhere in this workflow.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The StartOS wrapper: the same gate `make check` applies before anything is packed.
+  startos:
+    name: StartOS wrapper
+    runs-on: ubuntu-latest
+    steps:
+      # Actions are pinned to major-version tags; pin to full commit SHAs when hardening.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: SDK lint
+        run: node node_modules/@start9labs/start-sdk/lint.mjs
+      - name: Prettier
+        run: npx prettier --config node_modules/@start9labs/start-sdk/prettier.config.json --check startos
+      - name: Bundle
+        run: npx ncc build startos/index.ts -o javascript
+      - name: The version resolves
+        run: ./scripts/version.sh && ./scripts/version.sh upstream && ./scripts/version.sh dir
+
+  daemon:
+    name: Daemon (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: daemon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      # The image ships a riscv64 binary no one can run in CI; at least prove it compiles.
+      - name: Cross-compile for every architecture
+        run: |
+          for arch in amd64 arm64 riscv64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o /dev/null ./cmd/kilnd
+          done
+
+  web:
+    name: Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Type check
+        run: npm run check
+      - name: Build
+        run: npm run build
+
+  # The image exactly as `start-cli s9pk pack` builds it, for each architecture the package
+  # ships. arm64 and riscv64 run their one emulated step (the final stage's apk add) under
+  # QEMU. The result stays in the build cache; nothing is pushed or loaded.
+  image:
+    name: Service image (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: x86_64
+          - platform: linux/arm64
+            arch: aarch64
+          - platform: linux/riscv64
+            arch: riscv64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        run: |
+          docker buildx build . -f Dockerfile \
+            --platform=${{ matrix.platform }} \
+            --build-arg ARCH=${{ matrix.arch }}
