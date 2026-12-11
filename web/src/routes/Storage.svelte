@@ -35,6 +35,9 @@
     try {
       st = await api.get<StorageOverview>('/storage')
       failure = null
+      // The server knows whether a prune is running; a stream that dropped may not have said.
+      if (st.activePrune) app.prune = st.activePrune
+      else if (app.prune?.state === 'running') app.prune = st.lastPrune ?? null
       if (!policy || !dirty) resetPolicy()
     } catch (e) {
       failure = message(e)

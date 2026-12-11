@@ -19,8 +19,11 @@
 
   // ── running builds: what each one is doing right now ──
   let details = $state<Record<string, BuildDetail>>({})
+  // Only a change in *which* builds run restarts polling; progress events alone do not.
+  const activeIds = $derived(app.activeBuilds.slice(0, 4).map((b) => b.id).join(','))
   $effect(() => {
-    const ids = app.activeBuilds.slice(0, 4).map((b) => b.id)
+    const ids = activeIds ? activeIds.split(',') : []
+    for (const k of Object.keys(details)) if (!ids.includes(k)) delete details[k]
     if (!ids.length) return
     let stop = false
     const load = async () => {

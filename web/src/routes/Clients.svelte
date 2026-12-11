@@ -73,7 +73,7 @@
   async function revoke(c: Client) {
     const ok = await confirm({
       title: `Revoke ${c.name}?`,
-      message: `Its certificate stops working at once${c.connections ? ` and its ${plural(c.connections, 'open connection')} ${c.connections === 1 ? 'is' : 'are'} dropped, which fails any build it is running` : ''}. To let it build here again later, issue it a new certificate.`,
+      message: `Its certificate stops working at once${c.connections ? ` and its ${plural(c.connections, 'open connection')} ${c.connections === 1 ? 'is' : 'are'} dropped, which fails any build it is running` : ''}. To let it build here again later, add it as a new client.`,
       confirmLabel: 'Revoke',
       danger: true,
     })
@@ -107,7 +107,8 @@
   function menu(c: Client): MenuItem[] {
     const items: MenuItem[] = [{ label: 'Rename or edit note', icon: 'edit', onselect: () => startEdit(c) }]
     if (c.status === 'pending') items.push({ label: 'Show the enrollment command', icon: 'terminal', onselect: () => router.navigate(`/clients/new?client=${c.id}`) })
-    else items.push({ label: c.status === 'active' ? 'Renew its certificate' : 'Issue a new certificate', icon: 'refresh', onselect: () => router.navigate(`/clients/new?client=${c.id}`) })
+    // A revoked client stays revoked (the server refuses to re-enroll it); add a new client instead.
+    else if (c.status !== 'revoked') items.push({ label: c.status === 'active' ? 'Renew its certificate' : 'Issue a new certificate', icon: 'refresh', onselect: () => router.navigate(`/clients/new?client=${c.id}`) })
     items.push({ label: 'Builds from this client', icon: 'layers', disabled: !c.builds, onselect: () => router.navigate(`/builds?client=${c.id}`) })
     if (c.status === 'active' || c.status === 'pending') items.push({ label: 'Revoke', icon: 'ban', danger: true, onselect: () => void revoke(c) })
     items.push({ label: 'Delete', icon: 'trash', danger: true, onselect: () => void remove(c) })
@@ -204,7 +205,7 @@
           <section class="card">
             <div class="card-head"><h2>Where workstations connect</h2></div>
             <ul class="eps">
-              {#each meta.endpoints as e (e.host)}
+              {#each meta.endpoints as e (`${e.host}:${e.port}`)}
                 <li>
                   <div class="row between">
                     <span class="mono ep truncate">{hostPort(e)}</span>

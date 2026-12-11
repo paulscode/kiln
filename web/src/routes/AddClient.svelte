@@ -6,7 +6,7 @@
   import Icon from '$lib/components/Icon.svelte'
   import Segmented from '$lib/components/Segmented.svelte'
   import { confirm } from '$lib/confirm.svelte'
-  import { buildxCreate, bundleScript, enrollCommand, hostPort, useCommands } from '$lib/enroll'
+  import { buildxCreate, bundleScript, enrollCommand, hostPort, useCommands, safe } from '$lib/enroll'
   import { clock } from '$lib/format'
   import { router } from '$lib/router.svelte'
   import { download, toasts } from '$lib/toasts.svelte'
@@ -40,9 +40,9 @@
   })
 
   const meta = $derived(app.clientMeta)
-  const endpoint = $derived(meta?.endpoints.find((e) => e.host === host) ?? meta?.endpoints.find((e) => e.recommended) ?? meta?.endpoints[0])
+  const endpoint = $derived(meta?.endpoints.find((e) => `${e.host}:${e.port}` === host) ?? meta?.endpoints.find((e) => e.recommended) ?? meta?.endpoints[0])
   $effect(() => {
-    if (!host && endpoint) host = endpoint.host
+    if (!host && endpoint) host = `${endpoint.host}:${endpoint.port}`
   })
 
   // Resume for an existing client (finish a pending one, or renew): /clients/new?client=<id>
@@ -199,14 +199,14 @@
             <div>
               <label class="label" for="ep">This server's address</label>
               <select id="ep" class="select" bind:value={host}>
-                {#each meta.endpoints as e (e.host)}<option value={e.host}>{hostPort(e)}{e.recommended ? '  (recommended)' : e.public ? '  (public)' : ''}</option>{/each}
+                {#each meta.endpoints as e (`${e.host}:${e.port}`)}<option value={`${e.host}:${e.port}`}>{hostPort(e)}{e.recommended ? '  (recommended)' : e.public ? '  (public)' : ''}</option>{/each}
               </select>
               <p class="hint">{endpoint.caveat ?? 'An IP address, because buildx cannot resolve .local names.'}</p>
             </div>
             <div>
               <label class="label" for="builder">buildx builder name</label>
               <input id="builder" class="input mono" bind:value={builder} maxlength="40" spellcheck="false" autocomplete="off" />
-              <p class="hint">Builds choose it with <span class="mono">BUILDX_BUILDER={builder || 'kiln'}</span>.</p>
+              <p class="hint">Builds choose it with <span class="mono">BUILDX_BUILDER={safe(builder || 'kiln')}</span>.</p>
             </div>
             <fieldset>
               <legend class="label">On that workstation, the builder</legend>
@@ -231,7 +231,7 @@
             {:else}
               <div class="expired">
                 <Icon name="clock" size={18} />
-                <div class="grow"><strong>The enrollment code has expired</strong><p class="muted">Codes work once and for ten minutes.</p></div>
+                <div class="grow"><strong>The enrollment code has expired</strong><p class="muted">Codes work once and for fifteen minutes.</p></div>
                 <button class="btn primary" onclick={newCode}>Make a new code</button>
               </div>
             {/if}
@@ -308,6 +308,11 @@
           <a class="btn ghost" href="/clients/new" data-native>Connect another</a>
         </div>
       </div>
+    </section>
+  {:else if phase === 'connect' && meta && !meta.endpoints.length}
+    <section class="card card-pad">
+      <h2>The build port has no address</h2>
+      <p class="muted">StartOS is not publishing Kiln's build port on any address, so a workstation has nothing to connect to. In StartOS, open Kiln's <strong>Interfaces</strong>, choose <strong>Build Port</strong> and enable at least one LAN address (an IP address works best), then come back to this page.</p>
     </section>
   {:else}
     <div class="loading"><Icon name="refresh" class="spin" /> Loading…</div>

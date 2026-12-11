@@ -111,3 +111,23 @@ func TestCorruptSettingsFallBackToDefaults(t *testing.T) {
 		t.Error("defaults were not used")
 	}
 }
+
+func TestRemovingATargetDoesNotMoveItsSecretToAnother(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir, dir, "n")
+	_, cur, err := s.Update([]byte(`{"notifications":[
+		{"name":"private","type":"ntfy","url":"https://ntfy.home.example/t","enabled":true,"events":["build.failed"],"token":"private-token"},
+		{"name":"public","type":"ntfy","url":"https://ntfy.sh/t","enabled":true,"events":["build.failed"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := cur.Notifications[1]
+	// The dashboard removes the first target and sends the rest back, secrets omitted.
+	if _, _, err := s.Update([]byte(`{"notifications":[{"id":"` + pub.ID + `","name":"public","type":"ntfy","url":"https://ntfy.sh/t","enabled":true,"events":["build.failed"],"hasToken":false}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	got := s.Get().Notifications
+	if len(got) != 1 || got[0].Token != "" {
+		t.Fatalf("the removed target's token moved to the remaining one: %+v", got)
+	}
+}

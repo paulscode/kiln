@@ -26,13 +26,12 @@
   let failure = $state<string | null>(null)
   let logsReady = $state(false)
   let truncated = $state(false)
-  let selected = $state<number | null>(null)
+  let selected = $state<string | null>(null)
   const store = new LogStore()
   let stream: EventStream | null = null
-  let buffered: [string, unknown][] | null = null
   let disposed = false
-
-  const indexOf = (stepId: string) => detail?.stepList.findIndex((s) => s.id === stepId) ?? -1
+  /** The next `build` event starts a fresh replay: drop what an earlier connection showed. */
+  let replay = true
 
   function upsert(step: BuildStep) {
     if (!detail) return
@@ -41,18 +40,24 @@
     else detail.stepList.push(step)
   }
 
+  function selectFailed() {
+    const failed = detail?.stepList.find((s) => s.status === 'error')
+    if (failed && selected === null) selected = failed.id
+  }
+
   function onEvent(name: string, data: unknown) {
-    if (buffered) {
-      buffered.push([name, data])
-      return
-    }
     if (!detail) return
-    if (name === 'step') upsert(data as BuildStep)
-    else if (name === 'log') {
-      const c = data as LogChunk
-      const i = indexOf(c.step)
-      store.live(c, i < 0 ? 0 : i)
-    } else if (name === 'build') detail = { ...detail, ...(data as BuildSummary) }
+    if (name === 'build') {
+      if (replay) {
+        // Each connection replays the steps and output so far, then follows live, so the
+        // view is rebuilt from the stream alone: no gaps and no duplicates after a drop.
+        replay = false
+        store.clear()
+        logsReady = true
+      }
+      detail = { ...detail, ...(data as BuildSummary) }
+    } else if (name === 'step') upsert(data as BuildStep)
+    else if (name === 'log') store.live(data as LogChunk)
     else if (name === 'end') void finish()
   }
 
@@ -61,9 +66,22 @@
     stream = null
     try {
       const d = await api.get<BuildDetail>(`/builds/${id}`)
-      if (!disposed) detail = d
+      if (disposed) return
+      detail = d
+      truncated = d.logTruncated ?? false
+      selectFailed()
     } catch {
       // Keep what we have.
+    }
+  }
+
+  /** Stop reconnecting once the build is gone or the session has ended. */
+  async function buildStillThere(): Promise<boolean> {
+    try {
+      await api.get<BuildSummary>(`/builds/${id}`)
+      return true
+    } catch (e) {
+      return !(e instanceof ApiFailure && (e.status === 404 || e.status === 401))
     }
   }
 
@@ -76,42 +94,25 @@
       return
     }
     if (detail.status === 'running') {
-      // Listen first and hold events back, so nothing printed while the log is fetched is lost.
-      buffered = []
       stream = new EventStream({
         url: url(`/builds/${id}/events`),
         events: ['build', 'step', 'log', 'end'],
         onEvent,
-        onReconnect: () => void resync(),
+        onReconnect: () => (replay = true),
+        shouldRetry: buildStillThere,
       })
+      return
     }
     try {
       const logs = await api.get<BuildLogs>(`/builds/${id}/logs`)
       if (disposed) return
-      store.load(logs.chunks, (s) => Math.max(0, indexOf(s)))
+      store.load(logs.chunks)
       truncated = logs.truncated
     } catch (e) {
       toasts.error('Could not load the build output', message(e))
     }
     logsReady = true
-    const held = buffered ?? []
-    buffered = null
-    for (const [n, d] of held) onEvent(n, d)
-    const failed = detail.stepList.find((s) => s.status === 'error')
-    if (failed && selected === null) selected = failed.index
-  }
-
-  /** After a dropped stream: steps and output may have moved on without us. */
-  async function resync() {
-    try {
-      const [d, logs] = await Promise.all([api.get<BuildDetail>(`/builds/${id}`), api.get<BuildLogs>(`/builds/${id}/logs`)])
-      if (disposed) return
-      detail = d
-      store.clear()
-      store.load(logs.chunks, (s) => Math.max(0, indexOf(s)))
-    } catch {
-      // The next reconnect tries again.
-    }
+    selectFailed()
   }
 
   void load()
@@ -124,7 +125,8 @@
   const startedMs = $derived(detail ? Date.parse(detail.startedAt) : 0)
   const elapsed = $derived(detail ? (running ? Math.max(0, app.clock - startedMs) : detail.durationMs) : 0)
   const failedStep = $derived(detail?.stepList.find((s) => s.status === 'error'))
-  const stepNames = $derived(detail?.stepList.map((s) => s.name) ?? [])
+  /** Steps are numbered in the order they appear in the timeline. */
+  const stepNames = $derived(new Map((detail?.stepList ?? []).map((s, i) => [s.id, { n: i + 1, name: s.name }])))
   const args = $derived(Object.entries(detail?.buildArgs ?? {}))
   const labels = $derived(Object.entries(detail?.labels ?? {}))
 
@@ -242,10 +244,10 @@
         <div class="fh">
           <Icon name="error" size={18} />
           <div class="grow">
-            <h3>{failedStep ? `Failed at step ${failedStep.index + 1}` : 'The build failed'}</h3>
+            <h3>{failedStep ? `Failed at step ${stepNames.get(failedStep.id)?.n ?? ''}` : 'The build failed'}</h3>
             {#if failedStep}<p class="mono truncate" title={failedStep.name}>{splitStep(failedStep.name).rest || failedStep.name}</p>{/if}
           </div>
-          {#if failedStep}<button class="btn sm" onclick={() => (selected = failedStep.index)}>Show its output</button>{/if}
+          {#if failedStep}<button class="btn sm" onclick={() => (selected = failedStep.id)}>Show its output</button>{/if}
         </div>
         <pre>{detail.errorDetail ?? detail.error ?? 'No error text was recorded.'}</pre>
       </section>
@@ -278,7 +280,7 @@
             {truncated}
             filename="kiln-{detail.project}-{shortId(detail.id)}.log"
             startAt={detail.status === 'failed' ? 'bottom' : 'top'}
-            emptyText={selected !== null && detail.stepList[selected]?.status === 'cached' ? 'This step was reused from the cache, so nothing ran and there is no output.' : running ? 'Waiting for output…' : selected !== null ? 'This step printed nothing.' : 'This build printed nothing.'}
+            emptyText={selected !== null && detail.stepList.find((s) => s.id === selected)?.status === 'cached' ? 'This step was reused from the cache, so nothing ran and there is no output.' : running ? 'Waiting for output…' : selected !== null ? 'This step printed nothing.' : 'This build printed nothing.'}
           />
         {:else}
           <div class="loading"><Icon name="refresh" class="spin" /> Loading output…</div>

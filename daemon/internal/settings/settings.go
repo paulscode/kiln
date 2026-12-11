@@ -234,6 +234,15 @@ func (s *Store) Update(partial []byte) (old, cur model.Settings, err error) {
 	for _, t := range old.Notifications {
 		prevTargets[t.ID] = t
 	}
+	// A list in the request replaces the stored one. Decoding into the existing slice would
+	// leave fields the request omits (write-only secrets) from whichever target used to sit
+	// at that position, handing one target's secret to another.
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(partial, &keys) == nil {
+		if _, ok := keys["notifications"]; ok {
+			next.Notifications = nil
+		}
+	}
 	if err = json.Unmarshal(partial, &next); err != nil {
 		s.mu.Unlock()
 		return old, old, fmt.Errorf("invalid settings: %w", err)
@@ -297,8 +306,9 @@ func validate(s *model.Settings) error {
 		return errors.New("parallel steps must be between 0 and 256")
 	}
 	g := &s.GC
-	if g.MaxUsedBytes < 1*GiB {
-		return errors.New("the cache limit must be at least 1 GiB")
+	// The dashboard works in decimal gigabytes.
+	if g.MaxUsedBytes < 1_000_000_000 {
+		return errors.New("the cache limit must be at least 1 GB")
 	}
 	if g.MinFreeBytes < 0 || g.ReservedBytes < 0 {
 		return errors.New("cache sizes cannot be negative")

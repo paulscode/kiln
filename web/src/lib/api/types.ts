@@ -148,7 +148,7 @@ export interface BuildSummary {
   status: BuildStatus
   /** Best-effort project name: repo name from the VCS source, else the context/target name, else `unknown`. */
   project: string
-  /** e.g. `git@github.com:paulscode/outcrop.git` */
+  /** e.g. `git@github.com:example/photo-vault.git` */
   source?: string
   /** VCS commit, full hash. */
   revision?: string
@@ -448,7 +448,7 @@ export interface ClientList {
   items: Client[]
   ca: CaInfo
   endpoints: Endpoint[]
-  /** Suggested buildx node name for this server, e.g. `asus-ascent-arm64`. */
+  /** Suggested buildx node name for this server, e.g. `foundry-arm64`. */
   nodeName: string
   /** Platform flag value for this node, e.g. `linux/arm64`. */
   platform: string

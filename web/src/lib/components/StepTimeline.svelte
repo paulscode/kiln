@@ -21,8 +21,8 @@
     startedAt: number
     /** Build length so far, ms: the right edge of the time axis. */
     totalMs: number
-    /** Index of the selected step. */
-    selected?: number | null
+    /** ID of the selected step. */
+    selected?: string | null
     frozen?: boolean
   } = $props()
 
@@ -108,7 +108,7 @@
       {@const p = pos(s)}
       {@const name = splitStep(s.name)}
       {@const sub = progressText(s)}
-      <button type="button" class="step {s.status}" class:sel={selected === s.index} class:internal={s.internal} class:frozen aria-pressed={selected === s.index} onclick={() => (selected = selected === s.index ? null : s.index)} title={s.name}>
+      <button type="button" class="step {s.status}" class:sel={selected === s.id} class:internal={s.internal} class:frozen aria-pressed={selected === s.id} onclick={() => (selected = selected === s.id ? null : s.id)} title={s.name}>
         <span class="ic" title={LABEL[s.status]}><Icon name={ICON[s.status]} size={14} /><span class="sr-only">{LABEL[s.status]}:</span></span>
         <span class="nm">
           <span class="l1 truncate mono">{#if name.pos && !s.internal}<span class="pos">{name.pos}</span>{/if}{s.internal ? s.name.replace(/^\[internal\]\s*/, '') : name.rest || s.name}</span>

@@ -19,7 +19,12 @@ export function hostPort(e: Endpoint): string {
   return `${e.host.includes(':') ? `[${e.host}]` : e.host}:${e.port}`
 }
 
-const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, '-').replace(/^-+|-+$/g, '') || 'kiln'
+/** A name the build port accepts: letters, digits, `.`, `_`, `-`, starting with a letter or digit. */
+export const safe = (s: string) =>
+  s
+    .replace(/[^A-Za-z0-9._-]/g, '-')
+    .replace(/^[^A-Za-z0-9]+|-+$/g, '')
+    .slice(0, 63) || 'kiln'
 
 /**
  * The one-line enrollment: fetch a script from the build port and run it. `-k` is needed

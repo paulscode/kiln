@@ -154,7 +154,11 @@ class AppState {
       onState: (s) => (this.conn = s),
       onReconnect: () => {
         this.epoch++
+        // Anything may have changed while the stream was down.
+        this.prune = null
         void this.loadOverview()
+        if (this.settings) void this.loadSettings(true).catch(() => {})
+        if (this.clientsLoaded) void this.loadClients().catch(() => {})
       },
       shouldRetry: async () => {
         // A dropped stream may mean the session ended; find out before retrying forever.
@@ -187,7 +191,8 @@ class AppState {
   async loadOverview() {
     let o: Overview
     try {
-      o = await api.get<Overview>('/overview')
+      // The server cuts days in the viewer's time zone when told it.
+      o = await api.get<Overview>(`/overview?tzOffset=${-new Date().getTimezoneOffset()}`)
     } catch {
       return
     }
@@ -267,10 +272,12 @@ class AppState {
       case 'client': {
         const c = data as Client
         if (this.clientsLoaded || this.clients.has(c.id)) this.clients.set(c.id, c)
+        this.refreshSoon()
         break
       }
       case 'client.removed':
         this.clients.delete((data as { id: string }).id)
+        this.refreshSoon()
         break
       case 'cache':
         this.cache = data as CacheSummary
@@ -296,9 +303,27 @@ class AppState {
     if (set) for (const fn of set) (fn as (d: unknown) => void)(data)
   }
 
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** Refetch the overview shortly: for counts the stream does not carry. */
+  private refreshSoon() {
+    if (this.refreshTimer) return
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null
+      if (this.stream) void this.loadOverview()
+    }, 800)
+  }
+
   /** Keep today's tile honest between overview fetches. */
   private bumpDay(b: BuildSummary) {
     if (!this.today) return
+    const d = new Date()
+    const local = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    if (local !== this.today.date) {
+      // The day rolled over while the tab was open: let the server recount.
+      this.refreshSoon()
+      return
+    }
     const t = { ...this.today }
     t.builds++
     if (b.status === 'succeeded') t.succeeded++

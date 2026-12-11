@@ -22,9 +22,10 @@
   }: {
     store: LogStore
     /** Step names by step index. */
-    stepNames: string[]
+    /** Display number and name of each step, by step ID. */
+    stepNames: Map<string, { n: number; name: string }>
     /** Step index to show, or null for every step interleaved. */
-    selected?: number | null
+    selected?: string | null
     /** New output may still arrive: follow it. */
     live?: boolean
     filename: string
@@ -218,7 +219,7 @@
     <div class="scope truncate">
       {#if selected !== null}
         <button class="chip" onclick={() => (selected = null)} title="Show the output of every step">
-          <span class="truncate mono">{stepNames[selected] ?? `step ${selected + 1}`}</span>
+          <span class="truncate mono">{stepNames.get(selected)?.name ?? 'one step'}</span>
           <Icon name="x" size={12} />
         </button>
       {:else}
@@ -267,7 +268,7 @@
           {#each windowed as w (w.i)}
             <div class="ln" class:err={w.line.stream === 2} class:cur={w.i === currentHit} style:height="{w.rows * LH}px">
               <span class="g" style:width="{gutter}px">
-                {#if showStep}<button class="sn" onclick={() => (selected = w.line.step)} title={stepNames[w.line.step]} tabindex="-1">#{w.line.step + 1}</button>{/if}
+                {#if showStep}<button class="sn" onclick={() => (selected = w.line.step)} title={stepNames.get(w.line.step)?.name} tabindex="-1">#{stepNames.get(w.line.step)?.n ?? '?'}</button>{/if}
                 <span class="t">{stamp(w.line.t)}</span>
               </span>
               <span class="tx">{#each render(w.line) as s, si (si)}<span class:b={s.bold} class:d={s.dim} class:i={s.italic} class:u={s.underline} class:hit={'hit' in s && s.hit} style:color={s.fg} style:background-color={s.bg}>{s.text}</span>{/each}</span>

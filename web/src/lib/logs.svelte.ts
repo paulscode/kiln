@@ -10,8 +10,8 @@ import { stripAnsi } from './ansi'
 import type { LogChunk } from './api/types'
 
 export interface LogLine {
-  /** Index of the step this line belongs to. */
-  step: number
+  /** ID (digest) of the step this line belongs to. */
+  step: string
   /** ms since the build started. */
   t: number
   stream: 1 | 2
@@ -29,43 +29,31 @@ export class LogStore {
   bytes = $state(0)
   /** Longest visible line, for sizing the horizontal scroll. */
   maxLen = 0
-  private open = new Map<number, { idx: number; raw: string }>()
-  private seen = new Map<string, number>()
+  private open = new Map<string, { idx: number; raw: string }>()
+  private pending = false
 
-  private static key(c: LogChunk): string {
-    return `${c.step}|${c.t}|${c.data.length}|${c.data.slice(0, 32)}`
-  }
-
-  /** Add chunks fetched from `/builds/{id}/logs`. */
-  load(chunks: LogChunk[], stepIndex: (id: string) => number) {
-    for (const c of chunks) {
-      const k = LogStore.key(c)
-      this.seen.set(k, (this.seen.get(k) ?? 0) + 1)
-      this.push(c, stepIndex(c.step))
-    }
+  /** Add chunks in order (a fetched log, or a stream's replay and live output). */
+  load(chunks: LogChunk[]) {
+    for (const c of chunks) this.push(c)
     this.version++
   }
 
-  /**
-   * Add a chunk from the live stream. A chunk that was already loaded is skipped, so it does
-   * not matter whether the stream replays earlier output or overlaps the fetch.
-   */
-  live(c: LogChunk, step: number) {
-    const k = LogStore.key(c)
-    const n = this.seen.get(k)
-    if (n) {
-      if (n === 1) this.seen.delete(k)
-      else this.seen.set(k, n - 1)
-      return
+  /** Add one live chunk. Redraws are batched to one per animation frame. */
+  live(c: LogChunk) {
+    this.push(c)
+    if (this.pending) return
+    this.pending = true
+    const bump = () => {
+      this.pending = false
+      this.version++
     }
-    this.push(c, step)
-    this.version++
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(bump)
+    else setTimeout(bump, 16)
   }
 
   clear() {
     this.lines = []
     this.open.clear()
-    this.seen.clear()
     this.bytes = 0
     this.maxLen = 0
     this.version++
@@ -77,7 +65,7 @@ export class LogStore {
     return i >= 0 ? s.slice(i + 1) : s
   }
 
-  private make(step: number, c: LogChunk, raw: string): LogLine {
+  private make(step: string, c: LogChunk, raw: string): LogLine {
     let text = LogStore.cr(raw).replace(/\t/g, '        ')
     if (text.length > MAX_LINE) text = `${text.slice(0, MAX_LINE)} …`
     const len = stripAnsi(text).length
@@ -85,7 +73,8 @@ export class LogStore {
     return { step, t: c.t, stream: c.stream, text, len }
   }
 
-  private push(c: LogChunk, step: number) {
+  private push(c: LogChunk) {
+    const step = c.step
     this.bytes += c.data.length
     const parts = c.data.split('\n')
     for (let i = 0; i < parts.length; i++) {
