@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	controlapi "github.com/moby/buildkit/api/services/control"
+
 	"github.com/paulscode/kiln/daemon/internal/activity"
 	"github.com/paulscode/kiln/daemon/internal/addresses"
 	"github.com/paulscode/kiln/daemon/internal/api"
@@ -136,6 +138,15 @@ func serve() error {
 	eng.OnReady(bs.Attach)
 	eng.OnReady(sm.Attach)
 	bs.CancelConn = door.CancelConn
+	bs.Forget = func(ref string) {
+		ctl, ok := eng.Control()
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = ctl.UpdateBuildHistory(ctx, &controlapi.UpdateBuildHistoryRequest{Ref: ref, Delete: true})
+	}
 	bs.OnFinished = notifier.BuildFinished
 	bs.OnIdle = func() { sm.Kick("gc") }
 	sm.ActiveBuilds = bs.ActiveCount
@@ -182,7 +193,9 @@ func serve() error {
 		},
 		func(err error) {
 			if err != nil {
-				log.Warn("could not restore the build firewall rules", "error", err)
+				// Fail closed: restarting the engine re-applies the rules or stops builds.
+				log.Error("could not restore the build firewall rules; restarting the build engine", "error", err)
+				eng.Restart()
 				return
 			}
 			log.Warn("the build firewall rules had been removed and were restored")

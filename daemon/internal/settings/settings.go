@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -145,13 +147,16 @@ func Open(dataDir, cacheDir, nodeName string) (*Store, error) {
 	}
 	s.cur = Defaults(nodeName, cacheDir)
 	found, err := fsutil.ReadJSON(s.path, &s.cur)
-	if err != nil {
-		// A corrupt file must not stop the node: keep a copy and start from defaults.
-		_ = fsutil.WriteFileAtomic(s.path+".unparseable", []byte(err.Error()+"\n"), 0o600)
-		s.cur = Defaults(nodeName, cacheDir)
-		found = false
+	if err == nil {
+		err = validate(&s.cur)
 	}
-	if err := validate(&s.cur); err != nil {
+	if err != nil {
+		// Settings that cannot be used must not stop the node. Start from defaults, but keep
+		// the file exactly as it was, so nothing the owner set (secrets included) is lost.
+		if raw, rerr := os.ReadFile(s.path); rerr == nil {
+			_ = fsutil.WriteFileAtomic(s.path+".invalid", raw, 0o600)
+		}
+		log.Printf("settings.json could not be used (%v); starting from defaults, the old file is kept as settings.json.invalid", err)
 		s.cur = Defaults(nodeName, cacheDir)
 		found = false
 	}

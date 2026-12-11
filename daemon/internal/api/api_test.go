@@ -89,9 +89,14 @@ func TestClientIPPrefersTheProxyHeader(t *testing.T) {
 	if got := clientIP(r); got != "10.0.3.1" {
 		t.Errorf("without header: %q", got)
 	}
-	r.Header.Set("X-Forwarded-For", "192.168.1.20, 10.0.3.1")
+	r.Header.Set("X-Forwarded-For", "192.168.1.20")
 	if got := clientIP(r); got != "192.168.1.20" {
 		t.Errorf("with header: %q", got)
+	}
+	// A client-supplied entry before the proxy's own must not decide the address.
+	r.Header.Set("X-Forwarded-For", "6.6.6.6, 192.168.1.20")
+	if got := clientIP(r); got != "192.168.1.20" {
+		t.Errorf("with a spoofed first entry: %q", got)
 	}
 	r.Header.Set("X-Forwarded-For", "not-an-ip")
 	if got := clientIP(r); got != "10.0.3.1" {

@@ -8,7 +8,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,5 +201,23 @@ func TestBundleAndRevokeAll(t *testing.T) {
 	}
 	if n := r.Counts(); n.Active != 0 || n.Total != 1 {
 		t.Fatalf("counts after RevokeAll: %+v", n)
+	}
+}
+
+func TestEnrollmentCodesSurviveARestartAndAreNotStoredInTheClear(t *testing.T) {
+	dir := t.TempDir()
+	r, _ := newRegistry(t, dir)
+	_, enr, _ := r.Create("laptop", "", 0)
+	raw, _ := os.ReadFile(filepath.Join(dir, "clients.json"))
+	if strings.Contains(string(raw), NormalizeCode(enr.Code)) || strings.Contains(string(raw), enr.Code) {
+		t.Fatal("clients.json holds a usable enrollment code")
+	}
+	r2, _ := newRegistry(t, dir)
+	if _, err := r2.Enroll(enr.Code, csr(t), "x"); err != nil {
+		t.Fatalf("a code issued before a restart no longer works: %v", err)
+	}
+	r3, _ := newRegistry(t, dir)
+	if _, ok := r3.Peek(enr.Code); ok {
+		t.Fatal("a used code came back after a restart")
 	}
 }

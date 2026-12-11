@@ -626,23 +626,10 @@ func (e *Engine) runOnce(ctx context.Context) (requested bool, err error) {
 	ctl := controlapi.NewControlClient(conn)
 	err = e.waitReady(ctx, p, ctl)
 	if err != nil && ctx.Err() == nil && netMode != model.NetHost {
-		// The private bridge needs netfilter and CAP_NET_ADMIN in the service container. If
-		// BuildKit cannot set it up, run with the service's own network rather than not at all,
-		// and say so loudly.
-		reason := err.Error()
-		conn.Close()
-		e.stop(p)
-		e.log.Warn("build network isolation is unavailable, falling back to the service's network", "error", reason)
-		netMode, fallback = model.NetHost, "The private build network could not be set up ("+reason+"). Builds share the service's network."
-		if p, err = e.spawn(netMode); err != nil {
-			return false, err
-		}
-		if conn, err = e.dial(); err != nil {
-			e.stop(p)
-			return false, err
-		}
-		ctl = controlapi.NewControlClient(conn)
-		err = e.waitReady(ctx, p, ctl)
+		// Isolation fails closed: without the private bridge, builds would share the service's
+		// network and reach the dashboard, the build port and the rest of the server. Only the
+		// owner can choose that, by setting the build network to "host".
+		err = fmt.Errorf("the private build network could not be set up (%v). Builds stay stopped; to run them on the service's own network instead, set Build network to Host in Settings", err)
 	}
 	if err != nil {
 		conn.Close()
@@ -653,9 +640,10 @@ func (e *Engine) runOnce(ctx context.Context) (requested bool, err error) {
 	if netMode == model.NetHost {
 		netpolicy.Clear()
 	} else if perr := netpolicy.Apply(netMode); perr != nil {
-		e.log.Warn("could not install the build firewall rules", "error", perr)
-		fallback = "Firewall rules could not be installed (" + perr.Error() + "). Builds can reach private networks."
-		netMode = model.NetLAN
+		// Fails closed as well: a half-installed rule set may leave this container reachable.
+		conn.Close()
+		e.stop(p)
+		return false, fmt.Errorf("the build firewall rules could not be installed (%v). Builds stay stopped; to run them without these rules, set Build network to Host in Settings", perr)
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)

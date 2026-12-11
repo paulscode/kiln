@@ -73,6 +73,10 @@ func (e *enroller) fail(ip string) {
 		}
 	}
 	w := e.fails[ip]
+	if w == nil && len(e.fails) >= 4096 {
+		// Many addresses at once (IPv6 rotation): start over rather than grow without bound.
+		e.fails = map[string]*failWindow{}
+	}
 	if w == nil {
 		w = &failWindow{start: time.Now()}
 		e.fails[ip] = w

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	controlapi "github.com/moby/buildkit/api/services/control"
+
 	"github.com/paulscode/kiln/daemon/internal/fsutil"
 	"github.com/paulscode/kiln/daemon/internal/model"
 )
@@ -42,12 +44,13 @@ func (s *Store) logPath(id string) string    { return filepath.Join(s.dir, fileN
 
 func (s *Store) loadIndex() {
 	_ = os.MkdirAll(s.dir, 0o700)
+	s.loadRemoved()
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		var d model.BuildDetail
@@ -68,6 +71,11 @@ func (s *Store) loadIndex() {
 			}
 			now := time.Now().UTC()
 			b.d.CompletedAt = &now
+			b.d.DurationMs = now.Sub(b.d.StartedAt).Milliseconds()
+			s.builds[d.ID] = b
+			// Saved now, so the next restart does not move its end again.
+			s.saveLocked(b)
+			continue
 		}
 		s.builds[d.ID] = b
 	}
@@ -156,16 +164,28 @@ func (s *Store) Maintain() {
 		if kept > h.MaxBuilds || b.d.StartedAt.Before(cutoff) {
 			remove = append(remove, b.d.ID)
 			delete(s.builds, b.d.ID)
+			s.removed[b.d.ID] = time.Now()
 			continue
 		}
 		if b.logsLoaded && time.Since(b.logsUsed) > 10*time.Minute {
 			b.logs, b.logsLoaded = nil, false
 		}
 	}
+	for ref, at := range s.removed {
+		// BuildKit keeps its own history for a week; after that nothing can bring it back.
+		if time.Since(at) > 8*24*time.Hour {
+			delete(s.removed, ref)
+		}
+	}
+	s.saveRemovedLocked()
+	forget := s.Forget
 	s.mu.Unlock()
 	sort.Strings(remove)
 	for _, id := range remove {
 		s.removeFiles(id)
+		if forget != nil {
+			forget(id)
+		}
 		s.hub.Publish("build.removed", map[string]string{"id": id})
 	}
 }
@@ -183,4 +203,33 @@ func (s *Store) Run(stop <-chan struct{}) {
 			s.Maintain()
 		}
 	}
+}
+
+func (s *Store) removedPath() string { return filepath.Join(s.dir, ".removed.json") }
+
+func (s *Store) loadRemoved() {
+	var m map[string]time.Time
+	if _, err := fsutil.ReadJSON(s.removedPath(), &m); err == nil && m != nil {
+		s.removed = m
+	}
+}
+
+// saveRemovedLocked persists the removed refs. Call with the lock held.
+func (s *Store) saveRemovedLocked() {
+	_ = fsutil.WriteJSON(s.removedPath(), s.removed, 0o600)
+}
+
+// skipImportLocked decides whether a build BuildKit reports, but Kiln has no record of,
+// stays out: one deleted or expired here, or one that retention would remove at once.
+func (s *Store) skipImportLocked(rec *controlapi.BuildHistoryRecord) bool {
+	if _, gone := s.removed[rec.Ref]; gone {
+		return true
+	}
+	if rec.CreatedAt != nil {
+		h := s.settings.Get().History
+		if rec.CreatedAt.AsTime().Before(time.Now().AddDate(0, 0, -h.MaxAgeDays)) {
+			return true
+		}
+	}
+	return false
 }

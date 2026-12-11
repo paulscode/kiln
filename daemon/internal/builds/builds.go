@@ -77,6 +77,12 @@ type Store struct {
 
 	builds map[string]*build
 	attrib map[string]attribution
+	// removed holds refs whose records were deleted, by when. BuildKit replays its own history
+	// (up to a week) on every engine start; these must not be imported again.
+	removed map[string]time.Time
+
+	// Forget asks BuildKit to drop a build from its own history; set by the wiring.
+	Forget func(ref string)
 
 	// CancelConn closes a client connection by id; set by the wiring. Returns false if gone.
 	CancelConn func(connID uint64) bool
@@ -90,8 +96,9 @@ type Store struct {
 func Open(dir string, hub *events.Hub, act *activity.Log, st *settings.Store, clients Clients, platform string) *Store {
 	s := &Store{
 		dir: dir, hub: hub, act: act, settings: st, clients: clients, platform: platform,
-		builds: map[string]*build{},
-		attrib: map[string]attribution{},
+		builds:  map[string]*build{},
+		attrib:  map[string]attribution{},
+		removed: map[string]time.Time{},
 	}
 	s.loadIndex()
 	return s
@@ -496,8 +503,14 @@ func (s *Store) Delete(id string) (found bool, err error) {
 		return true, errRunning
 	}
 	delete(s.builds, id)
+	s.removed[id] = time.Now()
+	s.saveRemovedLocked()
+	forget := s.Forget
 	s.mu.Unlock()
 	s.removeFiles(id)
+	if forget != nil {
+		forget(id)
+	}
 	s.hub.Publish("build.removed", map[string]string{"id": id})
 	return true, nil
 }

@@ -279,6 +279,15 @@ func (d *Door) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
 	c.id = d.nextID
 	d.conns[c.id] = c
 	d.mu.Unlock()
+	// A revoke that landed while this connection was being set up could not see it to drop it.
+	if _, _, still, _ := d.clients.Authorize(pki.Fingerprint(state.PeerCertificates[0])); !still {
+		d.mu.Lock()
+		delete(d.conns, c.id)
+		d.mu.Unlock()
+		up.Close()
+		refuse(client, codes.PermissionDenied, "kiln: this client certificate is not accepted: it was revoked")
+		return
+	}
 	d.clients.ConnOpened(id, remote)
 
 	d.splice(c)

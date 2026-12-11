@@ -365,7 +365,10 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
-	if s.Engine.PauseReason() == model.PauseDisk {
+	if s.Engine.PauseReason() == model.PauseDisk || s.Storage.GuardTripped() {
+		// Lift the owner's pause, but the disk guard's hold stays.
+		s.Engine.Resume(model.PauseManual)
+		_ = s.Engine.Pause(model.PauseDisk, false)
 		writeError(w, http.StatusConflict, "conflict", "The disk guard is holding builds until there is more free space. Prune the cache or lower the guard's threshold.")
 		return
 	}
@@ -591,7 +594,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	restart := old.Limits.MaxParallelism != cur.Limits.MaxParallelism || old.Network.Mode != cur.Network.Mode
+	// BuildKit reads these from its config file at start; the garbage-collection policy is
+	// also applied by kilnd at once, but BuildKit's own collector keeps the old one until then.
+	restart := old.Limits.MaxParallelism != cur.Limits.MaxParallelism || old.Network.Mode != cur.Network.Mode || old.GC != cur.GC
 	s.Activity.Info("settings.changed", "Settings were changed from the dashboard")
 	pub := settings.Redact(cur)
 	s.Hub.Publish("settings", pub)
@@ -605,7 +610,8 @@ func (s *Server) testNotification(w http.ResponseWriter, r *http.Request) {
 	}
 	// Secrets are write-only: a target sent back from the dashboard carries only "has…" flags.
 	for _, saved := range s.Settings.Get().Notifications {
-		if saved.ID == t.ID && t.ID != "" {
+		// Never send a stored secret anywhere but the address it was stored for.
+		if saved.ID == t.ID && t.ID != "" && saved.URL == t.URL {
 			if t.Secret == "" {
 				t.Secret = saved.Secret
 			}

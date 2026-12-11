@@ -156,11 +156,12 @@ func randToken(n int) string {
 }
 
 // clientIP is the address the request came from. Behind StartOS every request arrives
-// through its proxy, which replaces any client-supplied X-Forwarded-For with the real one.
+// through its proxy. Only the last X-Forwarded-For entry is the proxy's own observation;
+// anything before it may have been sent by the client, so it is never used.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+	if xffs := r.Header.Values("X-Forwarded-For"); len(xffs) > 0 {
+		all := strings.Split(xffs[len(xffs)-1], ",")
+		if ip := net.ParseIP(strings.TrimSpace(all[len(all)-1])); ip != nil {
 			return ip.String()
 		}
 	}

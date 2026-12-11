@@ -250,7 +250,8 @@ func (g *Governor) applyLocked() {
 		}
 	}
 	if g.hasMemory {
-		g.applyMemoryLocked(g.targetMemoryLocked())
+		// A settings change is applied exactly, however small.
+		g.applyMemoryLocked(g.targetMemoryLocked(), true)
 	}
 }
 
@@ -301,9 +302,14 @@ func (g *Governor) targetMemoryLocked() int64 {
 	return want
 }
 
-func (g *Governor) applyMemoryLocked(limit int64) {
-	// Rewrite only on a meaningful change: the cap is recomputed every couple of seconds.
-	if limit != 0 && g.memLimit != 0 {
+func (g *Governor) applyMemoryLocked(limit int64, force bool) {
+	// The automatic cap is recomputed every couple of seconds: rewrite it only on a
+	// meaningful change. A settings change is applied exactly.
+	if force {
+		if limit == g.memLimit {
+			return
+		}
+	} else if limit != 0 && g.memLimit != 0 {
 		diff := limit - g.memLimit
 		if diff < 0 {
 			diff = -diff
@@ -337,15 +343,37 @@ func (g *Governor) Freeze(on bool) error {
 		}
 		return nil
 	}
+	// Only the build containers are frozen, never the runc processes that supervise them:
+	// a frozen runc could not reap a container that is canceled or killed while paused, so
+	// the build would hang until resume. Containers that start while paused are caught by
+	// freezeNewLocked on the next tick.
+	g.frozen = on
+	// A freeze on the parent (left by an older version) would cover runc too.
+	_ = write(filepath.Join(g.BuildsPath(), "cgroup.freeze"), "0")
+	var firstErr error
+	for _, dir := range containerCgroups(g.BuildsPath(), false) {
+		if err := setFreeze(dir, on); err != nil && firstErr == nil && !errors.Is(err, os.ErrNotExist) {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func setFreeze(dir string, on bool) error {
 	v := "0"
 	if on {
 		v = "1"
 	}
-	if err := write(filepath.Join(g.BuildsPath(), "cgroup.freeze"), v); err != nil {
-		return err
+	return write(filepath.Join(dir, "cgroup.freeze"), v)
+}
+
+// freezeNewLocked freezes build containers that started after the pause began.
+func (g *Governor) freezeNewLocked() {
+	for _, dir := range containerCgroups(g.BuildsPath(), true) {
+		if readString(filepath.Join(dir, "cgroup.freeze")) == "0" {
+			_ = setFreeze(dir, true)
+		}
 	}
-	g.frozen = on
-	return nil
 }
 
 // Frozen reports whether builds are currently frozen.
@@ -472,8 +500,11 @@ func (g *Governor) Tick() Usage {
 		g.oomSeen += newKills
 	}
 	g.prev, g.prevAt = cur, now
+	if g.frozen {
+		g.freezeNewLocked()
+	}
 	if g.hasMemory && g.limits.MemoryMode == model.MemoryAuto {
-		g.applyMemoryLocked(g.targetMemoryLocked())
+		g.applyMemoryLocked(g.targetMemoryLocked(), false)
 	}
 	u := Usage{CPUCores: g.usedCPU, MemBytes: cur.memCurrent, IOReadRate: g.ioRead, IOWriteRate: g.ioWrite, Steps: cur.steps}
 	limit, cb := g.memLimit, g.OnOOM

@@ -345,3 +345,45 @@ func TestHostileRefsCannotEscapeTheHistoryDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestDeletedAndExpiredBuildsAreNotReimported(t *testing.T) {
+	dir := t.TempDir()
+	r := newRig(t, dir)
+	var forgotten []string
+	var fmu sync.Mutex
+	r.store.Forget = func(ref string) { fmu.Lock(); forgotten = append(forgotten, ref); fmu.Unlock() }
+	done := func(ref string, at time.Time) *controlapi.BuildHistoryEvent {
+		rec := record(ref, at)
+		rec.CompletedAt = ts(at.Add(time.Second))
+		return &controlapi.BuildHistoryEvent{Type: controlapi.BuildHistoryEventType_COMPLETE, Record: rec}
+	}
+	r.ctl.history <- done("keep", time.Now().Add(-time.Hour))
+	r.ctl.history <- done("gone", time.Now().Add(-time.Hour))
+	waitFor(t, "imports", func() bool { return r.store.Count() == 2 })
+	if _, err := r.store.Delete("gone"); err != nil {
+		t.Fatal(err)
+	}
+	fmu.Lock()
+	if len(forgotten) != 1 || forgotten[0] != "gone" {
+		t.Errorf("BuildKit was not asked to forget the deleted build: %v", forgotten)
+	}
+	fmu.Unlock()
+
+	// The engine restarts and replays its history: the deleted build must stay deleted, and a
+	// build older than the retention window must not come in at all.
+	r.cancel()
+	<-r.done
+	r2 := newRig(t, dir)
+	r2.ctl.history <- done("gone", time.Now().Add(-time.Hour))
+	r2.ctl.history <- done("ancient", time.Now().AddDate(0, 0, -400))
+	r2.ctl.history <- done("marker", time.Now())
+	waitFor(t, "marker", func() bool { _, ok := r2.store.Get("marker"); return ok })
+	for _, ref := range []string{"gone", "ancient"} {
+		if _, ok := r2.store.Get(ref); ok {
+			t.Errorf("%s was imported again", ref)
+		}
+	}
+	if _, ok := r2.store.Get("keep"); !ok {
+		t.Error("a kept build was lost")
+	}
+}

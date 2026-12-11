@@ -457,6 +457,10 @@ func (m *Manager) guard() {
 			m.gov.KillBuilds()
 		}
 	case tripped:
+		// Hold the gate shut for as long as the guard is tripped, whatever else reopened it.
+		if m.eng.PauseReason() == "" {
+			_ = m.eng.Pause(model.PauseDisk, false)
+		}
 		// Keep trying to make room while held.
 		_, _ = m.Prune(model.PruneRequest{Scope: model.PruneAll}, "disk-guard")
 	}

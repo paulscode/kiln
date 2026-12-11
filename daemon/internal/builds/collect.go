@@ -168,6 +168,10 @@ func completionOf(rec *controlapi.BuildHistoryRecord) *completion {
 func (s *Store) completed(rec *controlapi.BuildHistoryRecord) {
 	s.mu.Lock()
 	b := s.builds[rec.Ref]
+	if b == nil && s.skipImportLocked(rec) {
+		s.mu.Unlock()
+		return
+	}
 	if b == nil {
 		// A build that ran while Kiln was not watching: keep what BuildKit remembers of it.
 		b = s.newBuildLocked(rec)
@@ -350,7 +354,11 @@ func (s *Store) apply(ref string, resp *controlapi.StatusResponse) {
 		}
 	}
 	for id := range touched {
-		b.emit("step", *b.steps[id])
+		// A copy that shares nothing: subscribers marshal it without the store's lock.
+		cp := *b.steps[id]
+		cp.Inputs = append([]string{}, cp.Inputs...)
+		cp.Progress = append([]model.StepProgress(nil), cp.Progress...)
+		b.emit("step", cp)
 	}
 	var pub *model.BuildSummary
 	if time.Since(b.lastPub) >= publishInterval {

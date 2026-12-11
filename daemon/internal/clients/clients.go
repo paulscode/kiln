@@ -5,6 +5,8 @@ package clients
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
@@ -60,6 +62,20 @@ type Registry struct {
 
 type file struct {
 	Clients []*record `json:"clients"`
+	// Outstanding enrollment codes, by the SHA-256 of the normalised code, so a restart does
+	// not void a code the owner was just shown and the file never holds a usable code.
+	Codes map[string]storedCode `json:"codes,omitempty"`
+}
+
+type storedCode struct {
+	ClientID  string    `json:"clientId"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// codeKey is how a code is stored and looked up.
+func codeKey(code string) string {
+	sum := sha256.Sum256([]byte("kiln-enroll:" + NormalizeCode(code)))
+	return hex.EncodeToString(sum[:])
 }
 
 // Open loads the registry from path.
@@ -83,6 +99,11 @@ func Open(path string, hub *events.Hub, act *activity.Log, ca *pki.Authority, ce
 		r.clients[c.ID] = c
 		if c.Fingerprint != "" && c.Status == model.ClientActive {
 			r.byFP[c.Fingerprint] = c.ID
+		}
+	}
+	for k, sc := range f.Codes {
+		if c := r.clients[sc.ClientID]; c != nil && c.Status != model.ClientRevoked && time.Now().Before(sc.ExpiresAt) {
+			r.codes[k] = &enrollment{clientID: sc.ClientID, expiresAt: sc.ExpiresAt}
 		}
 	}
 	return r, nil
@@ -157,6 +178,12 @@ func (r *Registry) saveLocked() error {
 		f.Clients = append(f.Clients, &cp)
 	}
 	sort.Slice(f.Clients, func(i, j int) bool { return f.Clients[i].CreatedAt.Before(f.Clients[j].CreatedAt) })
+	f.Codes = map[string]storedCode{}
+	for k, e := range r.codes {
+		if time.Now().Before(e.expiresAt) {
+			f.Codes[k] = storedCode{ClientID: e.clientID, ExpiresAt: e.expiresAt}
+		}
+	}
 	r.dirty = false
 	return fsutil.WriteJSON(r.path, f, 0o600)
 }
@@ -225,7 +252,8 @@ func (r *Registry) newEnrollmentLocked(id string) model.Enrollment {
 	}
 	code := newCode()
 	exp := time.Now().Add(EnrollmentTTL).UTC()
-	r.codes[NormalizeCode(code)] = &enrollment{clientID: id, expiresAt: exp}
+	r.codes[codeKey(code)] = &enrollment{clientID: id, expiresAt: exp}
+	_ = r.saveLocked()
 	return model.Enrollment{ClientID: id, Code: code, ExpiresAt: exp}
 }
 
@@ -286,7 +314,7 @@ func (r *Registry) NewEnrollment(id string) (model.Enrollment, error) {
 func (r *Registry) Peek(code string) (clientName string, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	e, found := r.codes[NormalizeCode(code)]
+	e, found := r.codes[codeKey(code)]
 	if !found || time.Now().After(e.expiresAt) {
 		return "", false
 	}
@@ -329,7 +357,7 @@ type EnrollResult struct {
 // Enroll consumes a one-time code and signs the workstation's certificate request.
 func (r *Registry) Enroll(code string, csrPEM []byte, remote string) (*EnrollResult, error) {
 	r.mu.Lock()
-	key := NormalizeCode(code)
+	key := codeKey(code)
 	e, ok := r.codes[key]
 	if !ok || time.Now().After(e.expiresAt) {
 		delete(r.codes, key)
@@ -405,6 +433,10 @@ func (r *Registry) Bundle(id string) (model.ClientBundle, error) {
 	c, ok = r.clients[id]
 	if !ok {
 		return model.ClientBundle{}, ErrNotFound
+	}
+	if c.Status == model.ClientRevoked {
+		// Revoked while the certificate was being made (a revoke or a PKI reset).
+		return model.ClientBundle{}, errors.New("the client was revoked; add a new client")
 	}
 	r.activateLocked(c, iss, true)
 	for code, e := range r.codes {

@@ -110,6 +110,9 @@ func TestCorruptSettingsFallBackToDefaults(t *testing.T) {
 	if s.Get().Limits.CPUPercent != 75 {
 		t.Error("defaults were not used")
 	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "settings.json.invalid")); err != nil || string(raw) != "{ this is not json" {
+		t.Errorf("the unusable file was not kept as it was: %q %v", raw, err)
+	}
 }
 
 func TestRemovingATargetDoesNotMoveItsSecretToAnother(t *testing.T) {

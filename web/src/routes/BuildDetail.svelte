@@ -144,7 +144,7 @@
 
   async function cancel() {
     if (!detail) return
-    const ok = await confirm({ title: 'Cancel this build?', message: `The workstation that started ${detail.project} will see the build fail. Steps that already finished stay in the cache.`, confirmLabel: 'Cancel the build', cancelLabel: 'Keep building', danger: true })
+    const ok = await confirm({ title: 'Cancel this build?', message: `The workstation that started ${detail.project} will see the build fail. Kiln cancels by closing that workstation's connection, so any other build it is running here at the same moment (a bake, or several platforms) stops too. Steps that already finished stay in the cache.`, confirmLabel: 'Cancel the build', cancelLabel: 'Keep building', danger: true })
     if (!ok) return
     try {
       await api.post(`/builds/${id}/cancel`)

@@ -7,7 +7,7 @@
 #
 #   kiln run -- make test                      run in the current directory, on the default node
 #   kiln run -p linux/arm64 -i rust:1 -- cargo test
-#   kiln run -o dist -- make release           copy ./dist back when the command succeeds
+#   kiln run -o dist -- make release           copy ./dist back afterwards (even if the command fails)
 #   kiln nodes                                 show the builder's nodes and their platforms
 #   kiln doctor                                check that every node answers
 #
@@ -34,7 +34,8 @@ Options for run:
   -p, --platform <os/arch> where to run, e.g. linux/arm64 (default: the builder's first node)
   -i, --image <image>      image to run in (default: debian:trixie)
   -w, --workdir <path>     working directory inside the image (default: /work)
-  -e, --env <K=V>          environment variable for the command (repeatable)
+  -e, --env <K=V>          environment variable for the command (repeatable; recorded with
+                           the build, so use --secret for anything sensitive)
   -o, --output <path>      path (relative to the working directory) to copy back afterwards (repeatable)
   -d, --dest <dir>         where copied-back paths go on this machine (default: ./kiln-out)
   -c, --cache <path>       directory inside the image to keep between runs, e.g. /root/.cargo (repeatable)
@@ -42,7 +43,7 @@ Options for run:
       --ssh                forward your SSH agent to the command
       --fresh              run even if nothing changed since the last identical run
       --setup <command>    command run before yours and cached separately, e.g. "apt-get update && apt-get install -y cmake"
-  -q, --quiet              only print the command's own output
+  -q, --quiet              only print the command's own output (and errors)
 
 The current directory is the build context (respects .dockerignore). The command's exit
 status becomes kiln's exit status.
@@ -60,9 +61,19 @@ shquote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# dfquote prints its argument as a double-quoted JSON-ish string for Dockerfile exec forms.
+# dfquote prints its argument as a JSON string for Dockerfile exec forms. Newlines and tabs
+# become escapes; any other control character is refused, since it could end the instruction.
 dfquote() {
-  printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  case "$1" in *[$(printf '\001-\010\013-\037\177')]*) die "control characters are not allowed in: $1" ;; esac
+  printf '"'
+  printf '%s' "$1" | awk 'BEGIN { ORS = "" } { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
+  printf '"'
+}
+
+# nocomma refuses values that cannot be quoted inside a --mount or --secret spec.
+nocomma() {
+  case "$2" in *,*|*"
+"*) die "$1 cannot contain a comma or a newline: $2" ;; esac
 }
 
 cmd_nodes() {
@@ -133,7 +144,13 @@ cmd_run() {
   done
   [ $# -gt 0 ] || die "nothing to run. Usage: kiln run [options] -- <command> [args...]"
   need_buildx
-  case "$WORKDIR" in /*) ;; *) die "--workdir must be an absolute path" ;; esac
+  case "$WORKDIR" in
+    /*) ;;
+    *) die "--workdir must be an absolute path" ;;
+  esac
+  # Written into the generated Dockerfile, so keep to what needs no quoting there.
+  printf '%s' "$WORKDIR" | grep -Eq '^/[A-Za-z0-9._/-]*$' || die "--workdir may contain only letters, digits, '.', '_', '-' and '/': $WORKDIR"
+  printf '%s' "$IMAGE" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/:@-]*$' || die "not an image reference: $IMAGE"
 
   # The command as one shell line, each argument quoted, so it survives the trip intact.
   CMDLINE=""
@@ -150,6 +167,8 @@ cmd_run() {
   printf '%s' "$CACHES" | while IFS= read -r c; do
     [ -n "$c" ] || continue
     case "$c" in /*) ;; *) die "--cache needs an absolute path inside the image: $c" ;; esac
+    nocomma --cache "$c"
+    case "$c" in *[[:space:]\"]*) die "--cache paths cannot contain spaces or quotes: $c" ;; esac
     printf ' --mount=type=cache,target=%s' "$c"
   done > "$TMP/mounts"
   MOUNTS=$(cat "$TMP/mounts")
@@ -159,6 +178,8 @@ cmd_run() {
     [ -n "$s" ] || continue
     id=${s%%=*}; file=${s#*=}
     [ "$id" != "$s" ] && [ -f "$file" ] || die "--secret needs id=path to an existing file: $s"
+    printf '%s' "$id" | grep -Eq '^[A-Za-z0-9_.-]+$' || die "a --secret id may contain only letters, digits, '.', '_' and '-': $id"
+    nocomma --secret "$file"
     MOUNTS="$MOUNTS --mount=type=secret,id=$id"
     set -- "$@" --secret "id=$id,src=$file"
   done < "$TMP/secrets"
@@ -167,6 +188,21 @@ cmd_run() {
     set -- "$@" --ssh default
   fi
 
+  # Environment values travel as build arguments, so nothing in them is parsed as Dockerfile
+  # syntax. Like any build argument they are recorded with the build: use --secret for secrets.
+  printf '%s' "$ENVS" > "$TMP/envs"
+  : > "$TMP/envlines"
+  n=0
+  while IFS= read -r kv; do
+    [ -n "$kv" ] || continue
+    k=${kv%%=*}; v=${kv#*=}
+    [ "$k" != "$kv" ] || die "--env needs KEY=VALUE: $kv"
+    printf '%s' "$k" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$' || die "not an environment variable name: $k"
+    n=$((n + 1))
+    printf 'ARG KILN_ENV_%d\nENV %s="${KILN_ENV_%d}"\n' "$n" "$k" "$n" >> "$TMP/envlines"
+    set -- "$@" --build-arg "KILN_ENV_$n=$v"
+  done < "$TMP/envs"
+
   {
     printf 'FROM %s AS kiln-base\n' "$IMAGE"
     printf 'WORKDIR %s\n' "$WORKDIR"
@@ -174,12 +210,7 @@ cmd_run() {
       printf 'RUN ["/bin/sh", "-c", %s]\n' "$(dfquote "$SETUP")"
     fi
     printf 'FROM kiln-base AS kiln-run\n'
-    printf '%s' "$ENVS" | while IFS= read -r kv; do
-      [ -n "$kv" ] || continue
-      k=${kv%%=*}; v=${kv#*=}
-      [ "$k" != "$kv" ] || die "--env needs KEY=VALUE: $kv"
-      printf 'ENV %s=%s\n' "$k" "$(dfquote "$v")"
-    done
+    cat "$TMP/envlines"
     printf 'COPY . %s\n' "$WORKDIR"
     # The step always "succeeds" so that the exit status and any outputs can be copied back
     # even when the command fails; the real status travels in a file.
@@ -197,16 +228,23 @@ cmd_run() {
   set -- "$@" --builder "$BUILDER" --file "$TMP/Dockerfile" --output "type=local,dest=$TMP/out"
   [ -z "$PLATFORM" ] || set -- "$@" --platform "$PLATFORM"
   [ "$FRESH" = 0 ] || set -- "$@" --no-cache-filter kiln-run
-  if [ "$QUIET" = 1 ]; then
-    set -- "$@" --progress quiet
-  else
-    set -- "$@" --progress plain
-  fi
+  set -- "$@" --progress plain
 
-  [ "$QUIET" = 1 ] || say "running on builder '$BUILDER'${PLATFORM:+ ($PLATFORM)} in $IMAGE"
-  if ! docker buildx build "$@" . ; then
-    say "the run could not be completed (see the output above)"
-    exit 125
+  if [ "$QUIET" = 1 ]; then
+    # Keep only what the steps printed: plain progress prefixes it with "#<n> <seconds> ".
+    # The full progress is kept and shown if the run itself cannot complete.
+    if ! docker buildx build "$@" . > "$TMP/progress" 2>&1; then
+      cat "$TMP/progress" >&2
+      say "the run could not be completed (see the output above)"
+      exit 125
+    fi
+    sed -n 's/^#[0-9][0-9]* [0-9][0-9]*\.[0-9][0-9]* //p' "$TMP/progress"
+  else
+    say "running on builder '$BUILDER'${PLATFORM:+ ($PLATFORM)} in $IMAGE"
+    if ! docker buildx build "$@" . ; then
+      say "the run could not be completed (see the output above)"
+      exit 125
+    fi
   fi
 
   code=1
