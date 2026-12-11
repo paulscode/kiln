@@ -25,7 +25,7 @@ export function engineView(e: EngineStatus | null): EngineView {
     case 'paused':
       if (e.frozen) return { tone: 'frozen', label: 'Frozen', icon: 'snow', detail: e.activeBuilds ? `${plural(e.activeBuilds, 'running build')} frozen in place. New builds are refused.` : 'Paused. New builds are refused.' }
       if (e.pauseReason === 'disk') return { tone: 'held', label: 'Held: disk', icon: 'alert', detail: 'The disk guard is refusing new builds until space is freed.' }
-      if (e.pauseReason === 'memory') return { tone: 'held', label: 'Held: memory', icon: 'alert', detail: 'New builds are refused while host memory is short.' }
+      if (e.pauseReason === 'memory') return { tone: 'held', label: 'Held: memory', icon: 'alert', detail: 'Other services are using the memory. New builds are refused until it is free, then accepted again on their own.' }
       return { tone: 'held', label: 'Not accepting', icon: 'ban', detail: e.activeBuilds ? `New builds are refused. ${work[0]!.toUpperCase()}${work.slice(1)} to completion.` : 'New builds are refused.' }
     case 'starting':
       return { tone: 'busy', label: 'Starting', icon: 'refresh', detail: e.message ?? 'The build engine is starting.' }

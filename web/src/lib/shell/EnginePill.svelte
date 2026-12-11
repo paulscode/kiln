@@ -46,6 +46,8 @@
       <div class="acts">
         {#if e.state === 'paused' && e.pauseReason === 'disk'}
           <a class="btn primary sm" href="/storage?prune=1" onclick={() => (open = false)}>Free up space</a>
+        {:else if e.state === 'paused' && e.pauseReason === 'memory'}
+          <span class="muted">Starts again by itself when memory is free.</span>
         {:else if e.state === 'paused'}
           <button class="btn primary sm" onclick={() => ((open = false), resumeEngine())}><Icon name="play" size={13} /> Resume builds</button>
         {:else if e.state === 'running'}

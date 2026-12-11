@@ -365,6 +365,10 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
+	if s.Engine.PauseReason() == model.PauseMemory {
+		writeError(w, http.StatusConflict, "conflict", "Other services are using the memory builds need. New builds start on their own once it is free; to let builds run anyway, set a fixed memory limit in Settings.")
+		return
+	}
 	if s.Engine.PauseReason() == model.PauseDisk || s.Storage.GuardTripped() {
 		// Lift the owner's pause, but the disk guard's hold stays.
 		s.Engine.Resume(model.PauseManual)

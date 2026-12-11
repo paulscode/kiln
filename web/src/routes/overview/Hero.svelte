@@ -55,6 +55,8 @@
     <div class="acts">
       {#if e?.state === 'paused' && e.pauseReason === 'disk'}
         <a class="btn primary" href="/storage?prune=1"><Icon name="trash" size={14} /> Free up space</a>
+      {:else if e?.state === 'paused' && e.pauseReason === 'memory'}
+        <a class="btn" href="/settings#limits"><Icon name="sliders" size={14} /> Memory settings</a>
       {:else if e?.state === 'paused'}
         <button class="btn primary" onclick={resumeEngine}><Icon name="play" size={14} /> Resume builds</button>
       {:else}

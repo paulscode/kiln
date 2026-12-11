@@ -156,6 +156,8 @@ func (e *Engine) Status() model.EngineStatus {
 		switch e.pauseReason {
 		case model.PauseDisk:
 			st.Message = "Free disk space is below the disk guard's threshold"
+		case model.PauseMemory:
+			st.Message = "Other services are using the memory builds would need; new builds start when it is free again"
 		default:
 			st.Message = "Paused by the owner"
 		}
@@ -186,6 +188,8 @@ func (e *Engine) Gate() (open bool, code codes.Code, reason string) {
 	switch {
 	case e.pauseReason == model.PauseDisk:
 		return false, codes.FailedPrecondition, "kiln: this build node is paused: its disk is nearly full"
+	case e.pauseReason == model.PauseMemory:
+		return false, codes.FailedPrecondition, "kiln: this build node is busy: other services on it are using the memory builds need. Try again later"
 	case e.pauseReason != "":
 		return false, codes.FailedPrecondition, "kiln: this build node is paused by its owner"
 	case e.state != model.EngineRunning:
@@ -203,8 +207,9 @@ func (e *Engine) Pause(reason string, freeze bool) error {
 	}
 	e.mu.Lock()
 	already := e.pauseReason != ""
-	// A manual pause outranks an automatic one: resuming the disk guard must not undo it.
-	if e.pauseReason != model.PauseManual {
+	// The owner's pause outranks the guards', and the disk guard's outranks the memory
+	// guard's: lifting a lesser hold must never undo a greater one.
+	if pauseRank(reason) > pauseRank(e.pauseReason) {
 		e.pauseReason = reason
 	}
 	e.mu.Unlock()
@@ -216,8 +221,11 @@ func (e *Engine) Pause(reason string, freeze bool) error {
 		if freeze {
 			msg = "Builds paused and running steps frozen"
 		}
-		if reason == model.PauseDisk {
+		switch reason {
+		case model.PauseDisk:
 			msg = "Disk guard paused the node: free space is low"
+		case model.PauseMemory:
+			msg = "Memory guard is holding new builds: other services are using the memory"
 		}
 		e.act.Warn("engine.paused", msg)
 	}
@@ -238,8 +246,24 @@ func (e *Engine) Resume(reason string) {
 	if reason == model.PauseManual {
 		_ = e.settings.SetPaused(false, false)
 	}
-	e.act.Info("engine.resumed", "Builds resumed")
+	if reason == model.PauseMemory {
+		e.act.Info("engine.resumed", "Memory is free again: new builds are accepted")
+	} else {
+		e.act.Info("engine.resumed", "Builds resumed")
+	}
 	e.Publish()
+}
+
+func pauseRank(reason string) int {
+	switch reason {
+	case model.PauseManual:
+		return 3
+	case model.PauseDisk:
+		return 2
+	case model.PauseMemory:
+		return 1
+	}
+	return 0
 }
 
 // PauseReason returns why the node is paused, or "".

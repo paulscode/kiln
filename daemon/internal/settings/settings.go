@@ -74,7 +74,11 @@ func Defaults(nodeName, cacheDir string) model.Settings {
 	if guard > diskTotal/8 {
 		guard = diskTotal / 8
 	}
-	reserve := clamp(memTotal/10, 2*GiB, 16*GiB)
+	// Only a safety margin for the OS and StartOS itself. Builds and other services (an LLM,
+	// say) take turns with the rest: in automatic mode builds may use whatever is free at the
+	// moment and give way as soon as something else needs it, so nothing is set aside while
+	// either one is idle.
+	reserve := clamp(memTotal/32, 1*GiB, 4*GiB)
 	if memTotal > 0 && reserve > memTotal/2 {
 		reserve = memTotal / 2
 	}

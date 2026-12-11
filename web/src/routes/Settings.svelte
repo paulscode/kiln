@@ -207,11 +207,11 @@
                   ]}
                 />
                 {#if draft.limits.memoryMode === 'auto'}
-                  <p class="hint">Kiln watches the whole server's free memory and never lets builds take the last part of it. If something else needs memory (a model loading, a node syncing), builds are squeezed first, and a build step is killed before the rest of the server is.</p>
+                  <p class="hint">Builds and the server's other heavy work (a language model, a node syncing) take turns with the memory. Nothing is set aside: while nothing else needs it, builds may use all of it but a small safety margin. When something else claims it, builds give way, and a build step is stopped before anything else is. While the memory is taken, new builds are refused with the reason and start again on their own once it is free.</p>
                   <div class="inline">
-                    <label for="reserve">Always leave</label>
+                    <label for="reserve">Safety margin</label>
                     <input id="reserve" class="input num" type="number" min="1" max={hostGiB} bind:value={gib.reserve} />
-                    <span>GiB of the server's {hostGiB} GiB free</span>
+                    <span>GiB of the server's {hostGiB} GiB that builds never take, for the system itself</span>
                   </div>
                   <div class="inline">
                     <label for="ceil">And never more than</label>

@@ -201,9 +201,25 @@ func serve() error {
 			log.Warn("the build firewall rules had been removed and were restored")
 		})
 
+	// The memory guard. In automatic mode builds take turns with the server's other heavy
+	// users (an LLM, say): while those hold the memory, new builds are refused with the reason
+	// instead of starting and being killed part way; when it is free again they are accepted.
+	const memHoldBelow, memReleaseAbove = int64(1) << 30, int64(2) << 30
+	memoryGuard := func() {
+		room, ok := gov.Room()
+		held := eng.PauseReason() == model.PauseMemory
+		switch {
+		case ok && room < memHoldBelow && eng.PauseReason() == "":
+			_ = eng.Pause(model.PauseMemory, false)
+		case held && (!ok || room >= memReleaseAbove):
+			eng.Resume(model.PauseMemory)
+		}
+	}
+
 	var lastEngine model.EngineStatus
 	go sampler.Run(stop, func(n int, smp model.Sample) {
 		bs.Pulse()
+		memoryGuard()
 		// Limits change every tick while something is building; otherwise a slow heartbeat is enough.
 		if smp.ActiveSteps > 0 || smp.ActiveBuilds > 0 || n%5 == 0 {
 			hub.Publish("limits", gov.Status())

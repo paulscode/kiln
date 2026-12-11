@@ -151,7 +151,7 @@ export class World {
     }
     this.settings = {
       nodeName: 'foundry',
-      limits: { cpuPercent: 90, memoryMode: 'auto', memoryBytes: 0, memoryReserveBytes: 16 * GiB, maxParallelism: 0 },
+      limits: { cpuPercent: 90, memoryMode: 'auto', memoryBytes: 0, memoryReserveBytes: 4 * GiB, maxParallelism: 0 },
       gc: { enabled: true, maxUsedBytes: 200e9, minFreeBytes: 180e9, reservedBytes: 10e9, keepDurationHours: 720 },
       diskGuard: { enabled: true, minFreeBytes: 40e9 },
       network: { mode: 'isolated' },
