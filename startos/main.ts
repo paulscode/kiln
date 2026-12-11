@@ -19,36 +19,6 @@ import {
 type Result = healthFns.HealthCheckResult
 
 /**
- * Makes this container build natively or not at all.
- *
- * StartOS registers QEMU with the kernel (binfmt_misc, "fix binary" handlers)
- * so that services can run images built for another CPU. Those handlers reach
- * into every container, so BuildKit would find it can run foreign binaries and
- * advertise this node for arm64, riscv64 and the rest, emulated. A build sent
- * here for the wrong architecture would then crawl instead of being refused,
- * which is the one thing a Kiln node exists to prevent.
- *
- * Mounting binfmt_misc from inside the container's user namespace gives that
- * namespace its own, empty handler table (Linux 6.7 and later). The kernel
- * consults it instead of the host's from then on, for every process in this
- * service and for as long as the container lives, even after the mount itself
- * is gone. Nothing outside this service is affected.
- *
- * On a kernel that refuses the mount the node still works; it just goes on
- * advertising the emulated platforms, so the failure is logged, not fatal.
- */
-const nativeOnlyScript = `
-b=/proc/sys/fs/binfmt_misc
-if mount -t binfmt_misc binfmt_misc "$b" 2>/dev/null; then
-  umount "$b" 2>/dev/null || true
-  echo "native-only: this container no longer runs foreign-architecture binaries"
-else
-  echo "native-only: could not give this container its own binfmt_misc table; emulated platforms stay available" >&2
-fi
-exit 0
-`
-
-/**
  * The server's `.local` name without the suffix, e.g. `adjective-noun`: the
  * dashboard's default name for this node. Read once, so a later rename does
  * not restart the daemon; the user can rename the node in the dashboard.
@@ -159,18 +129,14 @@ export const main = sdk.setupMain(async ({ effects }) => {
   })
 
   return sdk.Daemons.of(effects)
-    .addOneshot('native-only', {
-      subcontainer,
-      exec: { command: ['sh', '-c', nativeOnlyScript], user: 'root' },
-      requires: [],
-    })
     .addDaemon('kilnd', {
       subcontainer,
       exec: {
         command: ['kilnd', 'serve'],
         // Container root: it creates cgroups, the build bridge and its
-        // firewall rules, and runs BuildKit, all inside this service's own
-        // user namespace.
+        // firewall rules, hides the host's QEMU emulators from the build
+        // engine (its own binfmt_misc table), and runs BuildKit, all inside
+        // this service's own user namespace.
         user: 'root',
         // On SIGTERM kilnd closes the build port, then gives BuildKit 20 s to
         // stop its build steps before killing it. Leave room for all of that.
@@ -191,7 +157,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
         display: i18n('Dashboard'),
         fn: bounded(dashboardCheck, unanswered),
       },
-      requires: ['native-only'],
+      requires: [],
     })
     .addHealthCheck('engine', {
       ready: {
