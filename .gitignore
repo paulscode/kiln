@@ -1,0 +1,32 @@
+# ── Private notes, reference checkouts and signed release artifacts (never committed) ──
+/internal_docs/
+/references/
+/builds/
+/tmp/
+
+# ── Build artifacts ──
+*.s9pk
+node_modules/
+/javascript/
+ncc-cache
+/web/dist/
+/daemon/bin/
+# The embedded UI is produced by `make web`; only the placeholder is tracked.
+/daemon/internal/webui/dist/*
+!/daemon/internal/webui/dist/.gitkeep
+!/daemon/internal/webui/dist/index.html
+
+# ── Local data, credentials and editor cruft ──
+/data/
+.env
+.env.local
+*.pem
+!/daemon/**/testdata/**/*.pem
+.DS_Store
+.vscode/
+.idea/
+*~
+*.swp
+
+# ── Claude Code personal settings ──
+.claude/settings.local.json
