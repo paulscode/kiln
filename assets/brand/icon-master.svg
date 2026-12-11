@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Kiln">
+  <title>Kiln</title>
+  <!-- Kiln icon, editable master. icon.svg at the repo root is this file with comments and indentation removed (assets/brand/render.sh writes it). -->
+  <defs>
+    <!-- the tile: a soot-dark kiln wall -->
+    <linearGradient id="kiln-tile" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#302621"/><stop offset="1" stop-color="#18120F"/></linearGradient>
+    <!-- firelight spilling on to the wall -->
+    <radialGradient id="kiln-wall-light" cx="256" cy="410" r="320" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF8C2B" stop-opacity="0.36"/><stop offset="0.5" stop-color="#F9601A" stop-opacity="0.1"/><stop offset="1" stop-color="#F9601A" stop-opacity="0"/></radialGradient>
+    <!-- arch bricks -->
+    <linearGradient id="kiln-brick" x1="0" y1="88" x2="0" y2="512" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F2A878"/><stop offset="1" stop-color="#B2552E"/></linearGradient>
+    <!-- firelight on the lower arch -->
+    <radialGradient id="kiln-brick-light" cx="256" cy="520" r="330" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFB060" stop-opacity="0.5"/><stop offset="0.6" stop-color="#FF8C2B" stop-opacity="0.12"/><stop offset="1" stop-color="#FF8C2B" stop-opacity="0"/></radialGradient>
+    <!-- daylight on the crown of the arch -->
+    <linearGradient id="kiln-top-light" x1="0" y1="88" x2="0" y2="226" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFE4CC" stop-opacity="0.6"/><stop offset="1" stop-color="#FFE4CC" stop-opacity="0"/></linearGradient>
+    <!-- the chamber -->
+    <radialGradient id="kiln-chamber" cx="256" cy="540" r="400" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F0601C"/><stop offset="0.28" stop-color="#9A2E0D"/><stop offset="0.6" stop-color="#3A130A"/><stop offset="1" stop-color="#1C0B06"/></radialGradient>
+    <!-- glow around the cube -->
+    <radialGradient id="kiln-halo" cx="256" cy="366" r="213.2" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFB347" stop-opacity="0.78"/><stop offset="0.55" stop-color="#FF8C2B" stop-opacity="0.2"/><stop offset="1" stop-color="#FF8C2B" stop-opacity="0"/></radialGradient>
+    <!-- the ember bed -->
+    <radialGradient id="kiln-embers" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="matrix(170 0 0 66 256 526)"><stop offset="0" stop-color="#FFE9B0"/><stop offset="0.4" stop-color="#FFA53A" stop-opacity="0.6"/><stop offset="1" stop-color="#FF8C2B" stop-opacity="0"/></radialGradient>
+    <!-- firelight on the inner edge of the mouth -->
+    <linearGradient id="kiln-reveal-light" x1="0" y1="138" x2="0" y2="512" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF9A3C" stop-opacity="0"/><stop offset="0.5" stop-color="#FF9A3C" stop-opacity="0.3"/><stop offset="1" stop-color="#FFD27A" stop-opacity="1"/></linearGradient>
+    <!-- cube faces -->
+    <linearGradient id="kiln-cube-top" x1="256" y1="262" x2="256" y2="366" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFF9E8"/><stop offset="1" stop-color="#FFE29A"/></linearGradient>
+    <linearGradient id="kiln-cube-left" x1="152" y1="314" x2="256" y2="470" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFCD6E"/><stop offset="1" stop-color="#FF9A2E"/></linearGradient>
+    <linearGradient id="kiln-cube-right" x1="360" y1="314" x2="256" y2="470" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF8424"/><stop offset="1" stop-color="#DB4310"/></linearGradient>
+    <!-- clips -->
+    <clipPath id="kiln-clip-tile"><rect width="512" height="512" rx="116"/></clipPath>
+    <clipPath id="kiln-clip-mouth"><path d="M122 540V272a134 134 0 0 1 268 0V540Z"/></clipPath>
+    <clipPath id="kiln-clip-cube"><path d="M256 262L346.1 314L346.1 418L256 470L165.9 418L165.9 314Z"/></clipPath>
+  </defs>
+  <g clip-path="url(#kiln-clip-tile)">
+    <!-- wall -->
+    <path fill="url(#kiln-tile)" d="M0 0h512v512H0z"/>
+    <path d="M104 0V36M208 0V36M312 0V36M416 0V36M0 36H512M52 36V82M156 36V82M260 36V82M364 36V82M468 36V82M0 82H512M104 82V128M208 82V128M312 82V128M416 82V128M0 128H512M52 128V174M156 128V174M260 128V174M364 128V174M468 128V174M0 174H512M104 174V220M208 174V220M312 174V220M416 174V220M0 220H512M52 220V266M156 220V266M260 220V266M364 220V266M468 220V266M0 266H512M104 266V312M208 266V312M312 266V312M416 266V312M0 312H512M52 312V358M156 312V358M260 312V358M364 312V358M468 312V358M0 358H512M104 358V404M208 358V404M312 358V404M416 358V404M0 404H512M52 404V450M156 404V450M260 404V450M364 404V450M468 404V450M0 450H512M104 450V496M208 450V496M312 450V496M416 450V496M0 496H512M52 496V512M156 496V512M260 496V512M364 496V512M468 496V512" fill="none" stroke="#0B0807" stroke-opacity=".5" stroke-width="3"/>
+    <path fill="url(#kiln-wall-light)" d="M0 0h512v512H0z"/>
+    <!-- arch: contact shadow, bricks, lighter and darker bricks, firelight, mortar joints, top light -->
+    <path d="M72 540V272a184 184 0 0 1 368 0V540Z" fill="none" stroke="#0B0807" stroke-opacity=".35" stroke-width="12"/>
+    <path fill="url(#kiln-brick)" d="M72 540V272a184 184 0 0 1 368 0V540Z"/>
+    <path fill="#FFF" fill-opacity=".09" d="M122 272L72 272A184 184 0 0 1 83.1 209.1L130.1 226.2A134 134 0 0 0 122 272ZM189 156L164 112.7A184 184 0 0 1 224 90.8L232.7 140A134 134 0 0 0 189 156ZM279.3 140L288 90.8A184 184 0 0 1 348 112.7L323 156A134 134 0 0 0 279.3 140ZM381.9 226.2L428.9 209.1A184 184 0 0 1 440 272L390 272A134 134 0 0 0 381.9 226.2ZM72 324h50v52h-50zM390 376h50v52h-50z"/>
+    <path fill="#3A1206" fill-opacity=".12" d="M153.4 185.9L115 153.7A184 184 0 0 1 164 112.7L189 156A134 134 0 0 0 153.4 185.9ZM358.6 185.9L397 153.7A184 184 0 0 1 428.9 209.1L381.9 226.2A134 134 0 0 0 358.6 185.9ZM390 272h50v52h-50zM72 428h50v52h-50zM390 480h50v52h-50z"/>
+    <path fill="url(#kiln-brick-light)" d="M72 540V272a184 184 0 0 1 368 0V540Z"/>
+    <path d="M130.1 226.2L83.1 209.1M153.4 185.9L115 153.7M189 156L164 112.7M232.7 140L224 90.8M279.3 140L288 90.8M323 156L348 112.7M358.6 185.9L397 153.7M381.9 226.2L428.9 209.1M72 272h50M390 272h50M72 324h50M390 324h50M72 376h50M390 376h50M72 428h50M390 428h50M72 480h50M390 480h50" fill="none" stroke="#5A2610" stroke-opacity=".62" stroke-width="4"/>
+    <path d="M73.5 272a182.5 182.5 0 0 1 365 0" fill="none" stroke="url(#kiln-top-light)" stroke-width="3"/>
+    <!-- chamber: depth, glow, embers, sparks -->
+    <path fill="url(#kiln-chamber)" d="M122 540V272a134 134 0 0 1 268 0V540Z"/>
+    <path fill="url(#kiln-halo)" d="M122 540V272a134 134 0 0 1 268 0V540Z"/>
+    <path fill="url(#kiln-embers)" d="M122 540V272a134 134 0 0 1 268 0V540Z"/>
+    <g clip-path="url(#kiln-clip-mouth)" fill="#FFC966"><circle cx="208" cy="204" r="4.5" fill-opacity="0.9"/><circle cx="308" cy="230" r="3.5" fill-opacity="0.7"/><circle cx="264" cy="162" r="3" fill-opacity="0.6"/><circle cx="230" cy="244" r="2.5" fill-opacity="0.75"/><circle cx="292" cy="188" r="2.5" fill-opacity="0.65"/><circle cx="188" cy="262" r="2" fill-opacity="0.5"/><circle cx="328" cy="284" r="2" fill-opacity="0.45"/></g>
+    <!-- the thickness of the wall, and firelight along its inner edge -->
+    <path d="M128 540V272a128 128 0 0 1 256 0V540" fill="none" stroke="#32110A" stroke-width="12"/>
+    <path d="M133 540V272a123 123 0 0 1 246 0V540" fill="none" stroke="url(#kiln-reveal-light)" stroke-width="3.5"/>
+    <!-- the cube: three fired layers (the hexagon underneath hides hairline seams between the faces) -->
+    <path fill="#FFA53A" d="M256 262L346.1 314L346.1 418L256 470L165.9 418L165.9 314Z"/>
+    <path fill="url(#kiln-cube-top)" d="M256 262L346.1 314L256 366L165.9 314Z"/>
+    <path fill="url(#kiln-cube-left)" d="M165.9 314L256 366L256 470L165.9 418Z"/>
+    <path fill="url(#kiln-cube-right)" d="M346.1 314L346.1 418L256 470L256 366Z"/>
+    <g clip-path="url(#kiln-clip-cube)" fill="none"><path d="M165.9 348.7L256 400.7L346.1 348.7M165.9 383.3L256 435.3L346.1 383.3" stroke="#A8300C" stroke-opacity=".5" stroke-width="5.6"/><path d="M165.9 314L256 366L346.1 314" stroke="#FFFCF2" stroke-opacity=".8" stroke-width="3" stroke-linejoin="round"/></g>
+  </g>
+  <!-- hairline that keeps the tile edge visible on dark backgrounds -->
+  <rect x="1.5" y="1.5" width="509" height="509" rx="114.5" fill="none" stroke="#F5EDE6" stroke-opacity=".1" stroke-width="3"/>
+</svg>
