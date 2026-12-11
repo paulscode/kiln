@@ -40,17 +40,19 @@ echo "==> packing $s9pk"
 make "$target"
 
 echo "==> copying to $host"
-scp -q -o BatchMode=yes "$s9pk" "$host:/tmp/$s9pk"
+# A private directory on the server, so nothing can swap the file before root installs it.
+remote_dir="$(ssh_run 'mktemp -d /tmp/kiln-install.XXXXXX')"
+scp -q -o BatchMode=yes "$s9pk" "$host:$remote_dir/$s9pk"
 
 echo "==> installing"
 # A package signed with a developer key needs --trust on servers that check the signer.
 # Older start-cli builds do not know the flag, so only pass it where it exists.
 ssh_run "
+  trap 'rm -r -- \"$remote_dir\"' EXIT
   set -e
   trust=''
   if sudo start-cli package install --help 2>&1 | grep -q -- '--trust'; then trust='--trust'; fi
-  sudo start-cli package install \$trust -s /tmp/$s9pk
-  rm -f /tmp/$s9pk
+  sudo start-cli package install \$trust -s '$remote_dir/$s9pk'
 "
 
 if [ -z "${KILN_NO_START:-}" ]; then

@@ -38,7 +38,7 @@ func env(key, def string) string {
 	return def
 }
 
-// FromEnv reads the configuration from the environment (see internal_docs/CONTRACT.md).
+// FromEnv reads the configuration from the environment (see docs/architecture.md).
 func FromEnv() Config {
 	data := env("KILN_DATA_DIR", "/data")
 	host, _ := os.Hostname()

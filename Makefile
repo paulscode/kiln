@@ -60,7 +60,7 @@ PACK := $(START_CLI) s9pk pack --icon $(ICON) --assets startos/assets
 
 .DEFAULT_GOAL := help
 .DELETE_ON_ERROR:
-.PHONY: help bundle check format web daemon test test-builds release-builds \
+.PHONY: help bundle check format web daemon test test-builds release-builds guard-universal \
         pack-x86 pack-arm pack-riscv verify install clean guard-signed
 
 help: ## List the targets
@@ -122,6 +122,16 @@ test: ## go vet + go test for the daemon, type check for the dashboard
 # Packages -> builds/<version>/
 # ============================================================================
 
+# A test build would replace a universal release build waiting to be signed with an
+# x86_64-only one under the same name, which could then be signed and published.
+guard-universal:
+	@if [ -f $(BUILD_DIR)/$(S9PK_NAME) ] && [ -z "$(FORCE)" ] && \
+	   [ "$$($(START_CLI) s9pk inspect $(BUILD_DIR)/$(S9PK_NAME) manifest 2>/dev/null | jq '[.images[].arch] | flatten | unique | length')" -gt 1 ]; then \
+	  echo "$(BUILD_DIR) holds a universal release build; a test build would replace it with x86_64 only."; \
+	  echo "Re-run with FORCE=1 if that is what you want."; \
+	  exit 1; \
+	fi
+
 # A signature beside SHA256SUMS covers the exact bytes already in that folder. Rebuilding
 # replaces them, so the signed release would no longer verify.
 guard-signed:
@@ -133,7 +143,7 @@ guard-signed:
 	  fi; \
 	done
 
-test-builds: guard-signed javascript/index.js ## Fast x86_64-only build -> builds/<version>/
+test-builds: guard-signed guard-universal javascript/index.js ## Fast x86_64-only build -> builds/<version>/
 	rm -rf $(BUILD_DIR)
 	mkdir -p $(BUILD_DIR)
 	$(PACK) --arch=x86_64 -o $(BUILD_DIR)/$(S9PK_NAME)
@@ -174,6 +184,9 @@ verify: ## Show what the package in builds/<version>/ declares, and check its ch
 	@$(START_CLI) s9pk inspect $(BUILD_DIR)/$(S9PK_NAME) manifest \
 	  | jq '{id, version, osVersion, sdkVersion, gitHash, canMigrateFrom, arches: [.images[].arch] | flatten | unique, volumes, userspaceFilesystems, virtualNetworking, hardwareRequirements}'
 	@cd $(BUILD_DIR) && sha256sum -c SHA256SUMS
+	@arches=$$($(START_CLI) s9pk inspect $(BUILD_DIR)/$(S9PK_NAME) manifest | jq -r '[.images[].arch] | flatten | unique | join(" ")'); \
+	if [ "$$arches" = "aarch64 riscv64 x86_64" ]; then echo "all three architectures present"; \
+	else echo "WARNING: this package carries only: $$arches (a release carries aarch64 riscv64 x86_64)"; exit 1; fi
 
 # Sideload the build onto a server: make install HOST=https://server.local
 # On a server you can SSH into, scripts/dev-install.sh does the same without a login.

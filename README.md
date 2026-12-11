@@ -1,0 +1,154 @@
+<p align="center">
+  <img src="icon.svg" alt="Kiln" width="128">
+</p>
+
+<h1 align="center">Kiln</h1>
+
+<p align="center"><b>Native multi-architecture builds on your own StartOS servers.</b></p>
+
+Kiln turns a [StartOS](https://start9.com) server into a native build node for
+[`docker buildx`](https://docs.docker.com/build/builders/). Multi-architecture builds, StartOS
+packages included, normally compile the foreign architecture under QEMU emulation, which is many
+times slower than native. Add a Kiln server to a buildx builder on your workstation and those
+builds run on the server's real CPU instead, with the build cache kept warm between builds.
+
+Nothing in your projects changes. `docker buildx build --platform linux/arm64 …` and
+`start-cli s9pk pack` work exactly as before; buildx sends each platform to the node that runs it
+natively.
+
+![Kiln's dashboard](docs/screenshots/overview.png)
+
+## What you get
+
+- **A BuildKit node on the server's own architecture**, reachable from your workstations over
+  mutual TLS. Each workstation gets its own certificate, issued with a one-line command and
+  revocable at any time.
+- **A dashboard** with running builds and their live output, build history per project, cache and
+  disk usage, connected workstations, and an activity log.
+- **Limits that protect the rest of the server.** Cap the CPU and memory builds may use (changes
+  apply to running builds), pause and resume builds, or freeze running steps in place. A memory
+  guard keeps the last few gigabytes for the server's other services, and a disk guard stops
+  builds before the shared disk fills up.
+- **Isolation.** Build steps get a private network that can reach the internet but not your LAN,
+  the server's other services, or Kiln itself. They never see StartOS data or other services'
+  volumes.
+- **Notifications** to [ntfy](https://ntfy.sh) or any webhook (HMAC-signed) for failed, finished
+  or long builds, and for guard and certificate events.
+- **`kiln`, a small command-line helper** for running any command natively on a node, for
+  example a test suite on real arm64 hardware.
+
+## Architectures
+
+Install Kiln on one server of each architecture you build for, and add them all to the same
+builder.
+
+| Architecture | Status |
+| --- | --- |
+| x86_64 | Tested on StartOS 0.4.2 and 0.4.3 |
+| aarch64 | Tested on StartOS 0.4.2.1 |
+| riscv64 | **Untested.** The image is built and its binaries are checked under emulation, but no riscv64 server has run Kiln yet. If you have one, please try it and [open an issue](https://github.com/paulscode/kiln/issues) with what you find, working or not. |
+
+A Kiln node builds only for its own architecture. It never falls back to emulation: a build for a
+platform the node cannot run natively is refused.
+
+## Getting started
+
+1. Install Kiln on your StartOS server and open its dashboard. The password is under the
+   service's **Actions → Dashboard Password**.
+2. In the dashboard, go to **Clients → Add client**, name your workstation, and run the one-line
+   command it shows on that workstation. The command creates a key that never leaves your
+   machine, has Kiln sign it with the one-time code in the URL, and creates a buildx builder named
+   `kiln` (or adds the node to one you name).
+3. Build:
+
+   ```sh
+   docker buildx build --builder kiln --platform linux/arm64 .
+   BUILDX_BUILDER=kiln start-cli s9pk pack       # StartOS packages
+   docker buildx use kiln                        # or make it the default
+   ```
+
+To build several architectures natively, enroll the same workstation on each Kiln server with the
+same builder name and "add to the existing builder" selected. The dashboard can also add your
+workstation itself as a node for its own architecture.
+
+Workstations need Docker with buildx, `curl` and `openssl`. The command uses the server's IP
+address rather than its `.local` name, because buildx cannot resolve mDNS names.
+
+### Running commands natively: `kiln`
+
+[`cli/kiln`](cli/kiln) is a POSIX shell script; copy it anywhere on your `PATH`. It runs a command
+in the current directory on a Kiln node, streams its output, copies results back and exits with
+the command's own status:
+
+```sh
+kiln run -p linux/arm64 -i rust:1 -c /usr/local/cargo/registry -- cargo test
+kiln run -p linux/arm64 -o dist -- make release      # copies ./dist back into ./kiln-out
+kiln run --secret npm=$HOME/.npmrc -- npm ci         # files at /run/secrets/<id>, never stored
+kiln nodes                                           # the builder's nodes and their platforms
+kiln doctor                                          # check that every node answers
+```
+
+It is a thin wrapper over `docker buildx build`: the command runs as a build step, so it gets
+BuildKit's caching, live output and Ctrl-C cancellation, and shows up in the dashboard like any
+other build. `kiln run --help` lists every option.
+
+## Security
+
+A build is code execution on the Kiln server. Treat every client certificate like SSH access to a
+sandbox on that machine, and only enroll machines you trust.
+
+- The build port speaks mutual TLS with Kiln's own certificate authority, which never leaves the
+  server. A connection without a valid, enrolled and unrevoked certificate never reaches BuildKit.
+  Revoking a client drops its open connections at once.
+- Enrollment codes are single-use, expire after 15 minutes and are rate-limited. The enrollment
+  command pins the server's public key, so it cannot be redirected to another server.
+- Build steps run in a separate network namespace behind firewall rules. By default they reach
+  the internet only; the dashboard's **Settings → Build network** can allow your LAN, or share the
+  service's network. If the private network cannot be set up, builds stay stopped rather than
+  running with fewer protections.
+- Kiln mounts only its own two volumes. Build secrets go through BuildKit's `--secret` mounts;
+  build arguments whose names look like secrets are masked in the dashboard.
+- Both interfaces are LAN-only unless you publish them through StartOS. Do not expose the build
+  port to the internet unless you mean to.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## How it works
+
+A small Go daemon, `kilnd`, supervises [BuildKit](https://github.com/moby/buildkit) inside the
+StartOS service container. It terminates TLS on the build port itself and splices authorised
+connections, byte for byte, to BuildKit's local socket; BuildKit never listens on the network.
+Build steps run under a cgroup `kilnd` controls (CPU cap, memory guard, freezer) and on a bridge
+network behind its firewall rules. `kilnd` follows BuildKit's build history to keep its own
+records, and serves the dashboard and its API. See [docs/architecture.md](docs/architecture.md).
+
+## Building Kiln
+
+Requirements: Docker with a buildx builder that can export OCI images (the `docker-container` or
+`remote` driver; the plain `docker` driver cannot), Node 24, Go 1.26.8 or newer, `jq`, and
+[`start-cli`](https://docs.start9.com/packaging/environment-setup.html) in a StartOS packaging
+workspace (a `.startos/` directory in a parent folder).
+
+```sh
+make test                                    # go vet + go test, dashboard type check
+BUILDX_BUILDER=<builder> make test-builds    # x86_64 only -> builds/<version>/kiln-040.s9pk
+BUILDX_BUILDER=<builder> make release-builds # x86_64, aarch64 and riscv64 in one package
+make verify                                  # what the package declares; checks SHA256SUMS
+make help                                    # everything else
+```
+
+Releases go to `builds/<version>/` with a `SHA256SUMS`, which is signed offline
+(`SHA256SUMS.asc` beside it). A signed release is never rebuilt in place.
+
+With a Kiln node of each architecture in the builder, Kiln builds itself natively. The image
+cannot be built *on* a riscv64 machine (the dashboard's toolchain has no riscv64 build); building
+the riscv64 image from x86_64 or aarch64 works.
+
+The dashboard can be developed without a server: `npm --prefix web run dev` serves it against a
+built-in mock (password `kiln`). [UPDATING.md](UPDATING.md) covers bumping BuildKit and the base
+images; [AGENTS.md](AGENTS.md) lists the things that are easy to break.
+
+## License
+
+[MIT](LICENSE) © 2026 Paul Lamb. Kiln bundles [BuildKit](https://github.com/moby/buildkit)
+(Apache-2.0).

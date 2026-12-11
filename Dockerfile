@@ -25,8 +25,10 @@ ARG GOLANG=golang:1.26-alpine@sha256:7092ef53ed1c692a612acc4547cd4f7779deff8936f
 ARG BUILDKIT=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
 # ── Dashboard: static bundle, identical for every architecture ─────────────────────────────
-# Alpine's own Node 24 rather than the node image, which has no linux/riscv64 variant: this
-# stage runs on the *build* machine, and a riscv64 Kiln node must be able to build Kiln too.
+# Alpine's own Node 24 rather than the node image. This stage runs on the *build* machine.
+# Vite's native toolchain has no riscv64 build, so Kiln itself cannot be built on a riscv64
+# machine (or a builder whose node for this stage is riscv64); build it from x86_64 or
+# aarch64. The riscv64 *image* builds fine from either.
 FROM --platform=$BUILDPLATFORM ${ALPINE} AS web
 RUN apk add --no-cache nodejs npm
 WORKDIR /src/web

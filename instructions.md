@@ -4,7 +4,7 @@ Kiln only builds for this server's own CPU architecture. To build for another ar
 
 ## Documentation
 
-- [Kiln documentation](https://github.com/paulscode/kiln/tree/main/docs) — setup recipes, the security model and troubleshooting
+- [Kiln on GitHub](https://github.com/paulscode/kiln#readme) — how it works, the `kiln` helper, the security model and troubleshooting
 - [Docker Buildx builders](https://docs.docker.com/build/builders/) — how builders, nodes and the remote driver work on your workstation
 
 ## What you get on StartOS
