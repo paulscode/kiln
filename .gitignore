@@ -30,3 +30,6 @@ ncc-cache
 
 # ── Claude Code personal settings ──
 .claude/settings.local.json
+
+# ── Agent worktrees (parallel work scratch) ──
+/.claude/worktrees/
