@@ -1,0 +1,233 @@
+#!/bin/sh
+# kiln — run things natively on your Kiln build nodes.
+#
+# A small wrapper around `docker buildx`. There is no Kiln-specific protocol here: a Kiln
+# node is a BuildKit node, and a "job" is a build whose only step is your command. That
+# gives every run BuildKit's caching, live log streaming, cancellation (Ctrl-C) and secrets.
+#
+#   kiln run -- make test                      run in the current directory, on the default node
+#   kiln run -p linux/arm64 -i rust:1 -- cargo test
+#   kiln run -o dist -- make release           copy ./dist back when the command succeeds
+#   kiln nodes                                 show the builder's nodes and their platforms
+#   kiln doctor                                check that every node answers
+#
+# Requires docker with buildx, and a builder that has at least one Kiln node (the Kiln
+# dashboard's "Add client" gives you the command that creates it).
+set -eu
+
+VERSION=0.1.0
+BUILDER="${KILN_BUILDER:-${BUILDX_BUILDER:-kiln}}"
+
+say() { printf 'kiln: %s\n' "$*" >&2; }
+die() { printf 'kiln: %s\n' "$*" >&2; exit 2; }
+
+usage() {
+  cat <<'EOF'
+Usage:
+  kiln run [options] -- <command> [args...]
+  kiln nodes
+  kiln doctor
+  kiln version
+
+Options for run:
+  -b, --builder <name>     buildx builder to use (default: $KILN_BUILDER, $BUILDX_BUILDER, or "kiln")
+  -p, --platform <os/arch> where to run, e.g. linux/arm64 (default: the builder's first node)
+  -i, --image <image>      image to run in (default: debian:trixie)
+  -w, --workdir <path>     working directory inside the image (default: /work)
+  -e, --env <K=V>          environment variable for the command (repeatable)
+  -o, --output <path>      path (relative to the working directory) to copy back afterwards (repeatable)
+  -d, --dest <dir>         where copied-back paths go on this machine (default: ./kiln-out)
+  -c, --cache <path>       directory inside the image to keep between runs, e.g. /root/.cargo (repeatable)
+      --secret <id=file>   file exposed to the command at /run/secrets/<id>, never stored (repeatable)
+      --ssh                forward your SSH agent to the command
+      --fresh              run even if nothing changed since the last identical run
+      --setup <command>    command run before yours and cached separately, e.g. "apt-get update && apt-get install -y cmake"
+  -q, --quiet              only print the command's own output
+
+The current directory is the build context (respects .dockerignore). The command's exit
+status becomes kiln's exit status.
+EOF
+}
+
+need_buildx() {
+  command -v docker >/dev/null 2>&1 || die "docker is required but was not found"
+  docker buildx version >/dev/null 2>&1 || die "docker buildx is required (https://docs.docker.com/go/buildx/)"
+  docker buildx inspect "$BUILDER" >/dev/null 2>&1 || die "there is no buildx builder named '$BUILDER'. Add a client in the Kiln dashboard to create it, or pass --builder."
+}
+
+# shquote prints its argument as one safely single-quoted shell word.
+shquote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# dfquote prints its argument as a double-quoted JSON-ish string for Dockerfile exec forms.
+dfquote() {
+  printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+}
+
+cmd_nodes() {
+  need_buildx
+  docker buildx inspect "$BUILDER" | awk '
+    /^Name:/      { if (seen++) name = $2 }
+    /^Endpoint:/  { endpoint = $2 }
+    /^Status:/    { status = $2 }
+    /^Platforms:/ { sub(/^Platforms:[ \t]*/, ""); printf "%-28s %-9s %-34s %s\n", name, status, endpoint, $0 }'
+}
+
+cmd_doctor() {
+  need_buildx
+  say "checking builder '$BUILDER'"
+  if out=$(docker buildx inspect "$BUILDER" --bootstrap 2>&1); then
+    printf '%s\n' "$out" | awk '
+      /^Name:/      { if (seen++) name = $2 }
+      /^Status:/    { status = $2 }
+      /^Error:/     { sub(/^Error:[ \t]*/, ""); err = $0 }
+      /^Platforms:/ { printf "  %-28s %s\n", name, status }
+      END           { if (err != "") printf "  last error: %s\n", err }'
+    case "$out" in
+      *"Status:"*"error"*|*"Status:"*"inactive"*) say "at least one node is not answering"; exit 1 ;;
+    esac
+    say "every node answered"
+  else
+    printf '%s\n' "$out" >&2
+    say "the builder could not be reached"
+    exit 1
+  fi
+}
+
+cmd_run() {
+  IMAGE="${KILN_IMAGE:-debian:trixie}"
+  PLATFORM=""
+  WORKDIR="/work"
+  DEST="kiln-out"
+  SETUP=""
+  FRESH=0
+  QUIET=0
+  SSH=0
+  ENVS=""    # newline-separated K=V
+  OUTS=""    # newline-separated paths
+  CACHES=""  # newline-separated paths
+  SECRETS="" # newline-separated id=file
+  nl='
+'
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -b|--builder)  [ $# -ge 2 ] || die "$1 needs a value"; BUILDER="$2"; shift 2 ;;
+      -p|--platform) [ $# -ge 2 ] || die "$1 needs a value"; PLATFORM="$2"; shift 2 ;;
+      -i|--image)    [ $# -ge 2 ] || die "$1 needs a value"; IMAGE="$2"; shift 2 ;;
+      -w|--workdir)  [ $# -ge 2 ] || die "$1 needs a value"; WORKDIR="$2"; shift 2 ;;
+      -e|--env)      [ $# -ge 2 ] || die "$1 needs a value"; ENVS="${ENVS}$2${nl}"; shift 2 ;;
+      -o|--output)   [ $# -ge 2 ] || die "$1 needs a value"; OUTS="${OUTS}$2${nl}"; shift 2 ;;
+      -d|--dest)     [ $# -ge 2 ] || die "$1 needs a value"; DEST="$2"; shift 2 ;;
+      -c|--cache)    [ $# -ge 2 ] || die "$1 needs a value"; CACHES="${CACHES}$2${nl}"; shift 2 ;;
+      --secret)      [ $# -ge 2 ] || die "$1 needs a value"; SECRETS="${SECRETS}$2${nl}"; shift 2 ;;
+      --setup)       [ $# -ge 2 ] || die "$1 needs a value"; SETUP="$2"; shift 2 ;;
+      --ssh)         SSH=1; shift ;;
+      --fresh)       FRESH=1; shift ;;
+      -q|--quiet)    QUIET=1; shift ;;
+      -h|--help)     usage; exit 0 ;;
+      --)            shift; break ;;
+      -*)            die "unknown option '$1' (see: kiln run --help)" ;;
+      *)             break ;;
+    esac
+  done
+  [ $# -gt 0 ] || die "nothing to run. Usage: kiln run [options] -- <command> [args...]"
+  need_buildx
+  case "$WORKDIR" in /*) ;; *) die "--workdir must be an absolute path" ;; esac
+
+  # The command as one shell line, each argument quoted, so it survives the trip intact.
+  CMDLINE=""
+  for arg in "$@"; do
+    CMDLINE="${CMDLINE}$(shquote "$arg") "
+  done
+
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/kiln-run.XXXXXX")
+  trap 'rm -rf "$TMP"' EXIT
+  trap 'exit 130' INT TERM
+
+  MOUNTS=""
+  n=0
+  printf '%s' "$CACHES" | while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    case "$c" in /*) ;; *) die "--cache needs an absolute path inside the image: $c" ;; esac
+    printf ' --mount=type=cache,target=%s' "$c"
+  done > "$TMP/mounts"
+  MOUNTS=$(cat "$TMP/mounts")
+  set --
+  printf '%s' "$SECRETS" > "$TMP/secrets"
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    id=${s%%=*}; file=${s#*=}
+    [ "$id" != "$s" ] && [ -f "$file" ] || die "--secret needs id=path to an existing file: $s"
+    MOUNTS="$MOUNTS --mount=type=secret,id=$id"
+    set -- "$@" --secret "id=$id,src=$file"
+  done < "$TMP/secrets"
+  if [ "$SSH" = 1 ]; then
+    MOUNTS="$MOUNTS --mount=type=ssh"
+    set -- "$@" --ssh default
+  fi
+
+  {
+    printf 'FROM %s AS kiln-base\n' "$IMAGE"
+    printf 'WORKDIR %s\n' "$WORKDIR"
+    if [ -n "$SETUP" ]; then
+      printf 'RUN ["/bin/sh", "-c", %s]\n' "$(dfquote "$SETUP")"
+    fi
+    printf 'FROM kiln-base AS kiln-run\n'
+    printf '%s' "$ENVS" | while IFS= read -r kv; do
+      [ -n "$kv" ] || continue
+      k=${kv%%=*}; v=${kv#*=}
+      [ "$k" != "$kv" ] || die "--env needs KEY=VALUE: $kv"
+      printf 'ENV %s=%s\n' "$k" "$(dfquote "$v")"
+    done
+    printf 'COPY . %s\n' "$WORKDIR"
+    # The step always "succeeds" so that the exit status and any outputs can be copied back
+    # even when the command fails; the real status travels in a file.
+    printf 'RUN%s ["/bin/sh", "-c", %s]\n' "$MOUNTS" \
+      "$(dfquote "mkdir -p /kiln-out; ( $CMDLINE); code=\$?; echo \$code > /kiln-out/.exit; exit 0")"
+    printf '%s' "$OUTS" | while IFS= read -r o; do
+      [ -n "$o" ] || continue
+      case "$o" in /*|*..*) die "--output paths are relative to the working directory, without '..': $o" ;; esac
+      printf 'RUN ["/bin/sh", "-c", %s]\n' \
+        "$(dfquote "if [ -e $(shquote "$o") ]; then mkdir -p \"/kiln-out/\$(dirname $(shquote "$o"))\" && cp -a $(shquote "$o") \"/kiln-out/$o\"; fi")"
+    done
+    printf 'FROM scratch\nCOPY --from=kiln-run /kiln-out/ /\n'
+  } > "$TMP/Dockerfile"
+
+  set -- "$@" --builder "$BUILDER" --file "$TMP/Dockerfile" --output "type=local,dest=$TMP/out"
+  [ -z "$PLATFORM" ] || set -- "$@" --platform "$PLATFORM"
+  [ "$FRESH" = 0 ] || set -- "$@" --no-cache-filter kiln-run
+  if [ "$QUIET" = 1 ]; then
+    set -- "$@" --progress quiet
+  else
+    set -- "$@" --progress plain
+  fi
+
+  [ "$QUIET" = 1 ] || say "running on builder '$BUILDER'${PLATFORM:+ ($PLATFORM)} in $IMAGE"
+  if ! docker buildx build "$@" . ; then
+    say "the run could not be completed (see the output above)"
+    exit 125
+  fi
+
+  code=1
+  [ ! -f "$TMP/out/.exit" ] || code=$(cat "$TMP/out/.exit")
+  rm -f "$TMP/out/.exit"
+  if [ -n "$OUTS" ] && [ -n "$(ls -A "$TMP/out" 2>/dev/null)" ]; then
+    mkdir -p "$DEST"
+    cp -a "$TMP/out/." "$DEST/"
+    [ "$QUIET" = 1 ] || say "outputs copied to $DEST/"
+  fi
+  [ "$QUIET" = 1 ] || say "command exited with status $code"
+  exit "$code"
+}
+
+sub="${1:-help}"
+[ $# -eq 0 ] || shift
+case "$sub" in
+  run)      cmd_run "$@" ;;
+  nodes)    cmd_nodes ;;
+  doctor)   cmd_doctor ;;
+  version|--version|-v) printf 'kiln %s\n' "$VERSION" ;;
+  help|--help|-h) usage ;;
+  *) die "unknown command '$sub' (see: kiln help)" ;;
+esac

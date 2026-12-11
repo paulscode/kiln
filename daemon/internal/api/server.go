@@ -242,6 +242,9 @@ func (s *Server) node() model.NodeInfo {
 func (s *Server) healthEngine(w http.ResponseWriter, r *http.Request) {
 	st := s.Engine.Status()
 	body := map[string]string{"state": st.State, "message": st.Message}
+	if st.PauseReason != "" {
+		body["pauseReason"] = st.PauseReason
+	}
 	switch st.State {
 	case model.EngineRunning, model.EnginePaused:
 		writeJSON(w, http.StatusOK, body)

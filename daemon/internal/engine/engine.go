@@ -463,6 +463,9 @@ func (e *Engine) spawn(netMode string) (*proc, error) {
 	if err := os.MkdirAll(e.cfg.RunDir, 0o700); err != nil {
 		return nil, err
 	}
+	if err := os.MkdirAll(filepath.Dir(e.cfg.BuildkitSocket()), 0o700); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(e.cfg.BuildkitRoot(), 0o711); err != nil {
 		return nil, err
 	}

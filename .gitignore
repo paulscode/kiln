@@ -11,10 +11,9 @@ node_modules/
 ncc-cache
 /web/dist/
 /daemon/bin/
-# The embedded UI is produced by `make web`; only the placeholder is tracked.
+# The embedded dashboard is produced by `make web` (or the image build); only .gitkeep is tracked.
 /daemon/internal/webui/dist/*
 !/daemon/internal/webui/dist/.gitkeep
-!/daemon/internal/webui/dist/index.html
 
 # ── Local data, credentials and editor cruft ──
 /data/

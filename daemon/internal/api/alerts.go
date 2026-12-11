@@ -74,6 +74,10 @@ func (s *Server) computeAlerts() []model.Alert {
 				Message: fmt.Sprintf("%s's certificate expires in %d day(s). Renew it from the Clients page.", c.Name, days), Href: "/clients"})
 		}
 	}
+	if len(s.Book.Endpoints()) == 0 {
+		alerts = append(alerts, model.Alert{ID: "no-address", Level: "warn", Title: "The build port has no address",
+			Message: "StartOS is not publishing the build port on any address, so workstations cannot connect. Enable an address for the Build Port interface in StartOS.", Href: "/clients"})
+	}
 	if usable == 0 {
 		alerts = append(alerts, model.Alert{ID: "no-clients", Level: "info", Title: "Connect your first workstation",
 			Message: "Add a client to get the one-line command that points docker buildx at this node.", Href: "/clients"})

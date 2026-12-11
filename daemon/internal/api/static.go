@@ -63,14 +63,13 @@ func (s *static) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, err := fs.ReadFile(s.files, name)
 	if err != nil {
 		// Unknown asset paths are real 404s; anything else is a client-side route.
-		if strings.HasPrefix(name, "assets/") || path.Ext(name) != "" {
+		if name != "index.html" && (strings.HasPrefix(name, "assets/") || path.Ext(name) != "") {
 			http.NotFound(w, r)
 			return
 		}
 		name = "index.html"
 		if raw, err = fs.ReadFile(s.files, name); err != nil {
-			http.Error(w, "the dashboard is not built into this binary", http.StatusInternalServerError)
-			return
+			raw = []byte(webui.Placeholder)
 		}
 	}
 	ctype := mime.TypeByExtension(path.Ext(name))

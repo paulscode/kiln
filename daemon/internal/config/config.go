@@ -59,7 +59,11 @@ func FromEnv() Config {
 	}
 }
 
-func (c Config) BuildkitSocket() string { return filepath.Join(c.RunDir, "buildkitd.sock") }
+// BuildkitSocket is BuildKit's conventional address, so `buildctl` inside the service
+// container works without flags when debugging.
+func (c Config) BuildkitSocket() string {
+	return env("KILN_BUILDKIT_SOCKET", "/run/buildkit/buildkitd.sock")
+}
 func (c Config) BuildkitConfig() string { return filepath.Join(c.RunDir, "buildkitd.toml") }
 func (c Config) BuildkitRoot() string   { return filepath.Join(c.CacheDir, "buildkit") }
 func (c Config) PKIDir() string         { return filepath.Join(c.DataDir, "pki") }

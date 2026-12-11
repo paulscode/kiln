@@ -102,11 +102,8 @@ format: | node_modules ## Format startos/ with the SDK's prettier config
 # ============================================================================
 
 # The image never uses this copy: the Dockerfile builds the dashboard itself. This is for
-# running a locally built kilnd with the real dashboard embedded.
-#
-# It overwrites daemon/internal/webui/dist/index.html, the tracked placeholder that lets
-# `go build` work before any dashboard has been built, so git shows that file as modified
-# afterwards. Do not commit it; `make clean` puts the placeholder back.
+# running a locally built kilnd with the real dashboard embedded. The staged bundle is
+# gitignored; without it kilnd serves a placeholder page.
 web: ## Build the dashboard and stage it where a local `make daemon` embeds it
 	cd web && npm ci && npm run build
 	find daemon/internal/webui/dist -mindepth 1 ! -name .gitkeep -delete
@@ -187,5 +184,4 @@ install: ## Sideload builds/<version>/ onto a server: make install HOST=https://
 clean: ## Remove local build outputs (not builds/)
 	rm -f $(PKG_ID)_x86_64.s9pk $(PKG_ID)_aarch64.s9pk $(PKG_ID)_riscv64.s9pk
 	rm -rf javascript node_modules web/dist web/node_modules daemon/bin
-	find daemon/internal/webui/dist -mindepth 1 ! -name .gitkeep ! -name index.html -delete
-	git checkout -- daemon/internal/webui/dist/index.html 2>/dev/null || true
+	find daemon/internal/webui/dist -mindepth 1 ! -name .gitkeep -delete
