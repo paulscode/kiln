@@ -1014,7 +1014,7 @@ export class World {
 
   newEnrollment(id: string, now: number): Enrollment {
     const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-    const e: Enrollment = { clientId: id, code: `${this.rng.string(4, a)}-${this.rng.string(4, a)}-${this.rng.string(4, a)}`, expiresAt: iso(now + 10 * 60_000) }
+    const e: Enrollment = { clientId: id, code: `${this.rng.string(4, a)}-${this.rng.string(4, a)}-${this.rng.string(4, a)}`, expiresAt: iso(now + 15 * 60_000) }
     this.enrollments.set(id, e)
     // Pretend the workstation runs the command a little later.
     setTimeout(() => {

@@ -59,12 +59,57 @@ func (l *Log) Add(kind, level, message string, opts ...Opt) {
 		o(&ev)
 	}
 	l.items = append(l.items, ev)
-	if len(l.items) > maxEvents {
-		l.items = append([]model.ActivityEvent(nil), l.items[len(l.items)-maxEvents:]...)
+	for len(l.items) > maxEvents {
+		l.evictOneLocked()
 	}
 	l.dirty = true
 	l.mu.Unlock()
 	l.hub.Publish("activity", ev)
+}
+
+// noise are the kinds an unauthenticated stranger can cause. When the feed is full they go
+// first, so nobody can push a record of who enrolled or signed in out of the feed by
+// knocking on the door.
+var noise = map[string]bool{"client.rejected": true, "auth.failed": true, "client.connected": true, "client.disconnected": true}
+
+func (l *Log) evictOneLocked() {
+	for i, ev := range l.items {
+		if noise[ev.Kind] {
+			l.items = append(l.items[:i], l.items[i+1:]...)
+			return
+		}
+	}
+	l.items = l.items[1:]
+}
+
+// Throttle lets through at most limit events a minute and counts the rest, so a flood is
+// recorded as one summary line instead of thousands.
+type Throttle struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Time
+	n       int
+	dropped int
+}
+
+func NewThrottle(limit int) *Throttle { return &Throttle{limit: limit} }
+
+// Allow reports whether to record this event, and how many were held back in the window
+// that just ended (to be recorded as a summary).
+func (t *Throttle) Allow() (ok bool, heldBack int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	if now.Sub(t.window) >= time.Minute {
+		heldBack = t.dropped
+		t.window, t.n, t.dropped = now, 0, 0
+	}
+	if t.n < t.limit {
+		t.n++
+		return true, heldBack
+	}
+	t.dropped++
+	return false, heldBack
 }
 
 func (l *Log) Info(kind, msg string, opts ...Opt)  { l.Add(kind, "info", msg, opts...) }

@@ -389,3 +389,54 @@ func TestDeletedAndExpiredBuildsAreNotReimported(t *testing.T) {
 		t.Error("a kept build was lost")
 	}
 }
+
+func TestClientStringsAreCleanedAndAttributionCannotBeStolen(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	r.store.Attribute("victim", "c1", 1)
+	rec := record("victim", time.Now().UTC())
+	rec.FrontendAttrs["vcs:source"] = "https://user:pa/ss@git.example.com/x/proj.git"
+	rec.FrontendAttrs["label:org.opencontainers.image.title"] = "x"
+	rec.FrontendAttrs["target"] = "evil\n‮TARGET​" + strings.Repeat("a", 2000)
+	r.ctl.history <- &controlapi.BuildHistoryEvent{Type: controlapi.BuildHistoryEventType_STARTED, Record: rec}
+	waitFor(t, "build", func() bool { _, ok := r.store.Get("victim"); return ok })
+	r.store.Attribute("victim", "attacker", 2) // a Solve reusing a running build's ref
+	d, _ := r.store.Get("victim")
+	if d.ClientID != "c1" {
+		t.Errorf("a second claim took the build over: client %q", d.ClientID)
+	}
+	if strings.Contains(d.Source, "pa/ss") || strings.Contains(d.Source, "user") {
+		t.Errorf("credentials survived in the source: %q", d.Source)
+	}
+	if strings.ContainsAny(d.Target, "\n‮​") || len(d.Target) > maxFieldLen {
+		t.Errorf("target not cleaned: %q (%d bytes)", d.Target[:40], len(d.Target))
+	}
+}
+
+func TestAReusedRefIsANewBuildNotAHiddenOne(t *testing.T) {
+	r := newRig(t, t.TempDir())
+	start := time.Now().UTC().Add(-time.Hour)
+	r.store.Attribute("ref", "c1", 1)
+	r.ctl.history <- &controlapi.BuildHistoryEvent{Type: controlapi.BuildHistoryEventType_STARTED, Record: record("ref", start)}
+	done := record("ref", start)
+	done.CompletedAt = ts(start.Add(time.Minute))
+	r.ctl.history <- &controlapi.BuildHistoryEvent{Type: controlapi.BuildHistoryEventType_COMPLETE, Record: done}
+	close(r.ctl.statusChan("ref"))
+	waitFor(t, "the first build to finish", func() bool {
+		d, ok := r.store.Get("ref")
+		return ok && d.Status == model.BuildSucceeded
+	})
+
+	// The same ref again, from another client, after the first build finished.
+	r.ctl.mu.Lock()
+	delete(r.ctl.status, "ref")
+	r.ctl.mu.Unlock()
+	r.store.Attribute("ref", "c2", 2)
+	if d, _ := r.store.Get("ref"); d.ClientID != "c1" {
+		t.Fatalf("the finished build's owner was rewritten to %q", d.ClientID)
+	}
+	r.ctl.history <- &controlapi.BuildHistoryEvent{Type: controlapi.BuildHistoryEventType_STARTED, Record: record("ref", time.Now().UTC())}
+	waitFor(t, "the reused ref to show as running", func() bool { return r.store.ActiveCount() == 1 })
+	if d, _ := r.store.Get("ref"); d.ClientID != "c2" || d.Status != model.BuildRunning {
+		t.Fatalf("reused ref: client %q status %s", d.ClientID, d.Status)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -50,14 +51,16 @@ type Server struct {
 	Log      *slog.Logger
 	Started  time.Time
 
-	auth   *auth
-	static http.Handler
-	alerts alertState
+	auth     *auth
+	loginLog *activity.Throttle
+	static   http.Handler
+	alerts   alertState
 }
 
 // Handler builds the HTTP handler. Call once.
 func (s *Server) Handler() http.Handler {
 	s.auth = newAuth(s.Cfg.DataDir, s.Cfg.StoreFile)
+	s.loginLog = activity.NewThrottle(10)
 	s.static = newStatic()
 
 	mux := http.NewServeMux()
@@ -241,9 +244,14 @@ func (s *Server) node() model.NodeInfo {
 
 func (s *Server) healthEngine(w http.ResponseWriter, r *http.Request) {
 	st := s.Engine.Status()
-	body := map[string]string{"state": st.State, "message": st.Message}
-	if st.PauseReason != "" {
-		body["pauseReason"] = st.PauseReason
+	body := map[string]string{"state": st.State}
+	// The detail (error text, the reason for a pause) is for StartOS's own probe, which runs
+	// inside this container. The dashboard's address is public enough not to tell everyone.
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback() {
+		body["message"] = st.Message
+		if st.PauseReason != "" {
+			body["pauseReason"] = st.PauseReason
+		}
 	}
 	switch st.State {
 	case model.EngineRunning, model.EnginePaused:
@@ -273,6 +281,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
+	// Through StartOS, a plaintext leg would carry the password and a 30-day session in clear.
+	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" && !strings.EqualFold(proto, "https") {
+		writeError(w, http.StatusForbidden, "insecure", "Sign in over HTTPS: open the dashboard from StartOS with its https:// address")
+		return
+	}
 	if locked, wait := s.auth.locked(ip); locked {
 		w.Header().Set("Retry-After", itoa(wait))
 		writeJSON(w, http.StatusTooManyRequests, model.APIError{Error: model.APIErrorBody{
@@ -291,7 +304,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		s.auth.recordFailure(ip)
-		s.Activity.Warn("auth.failed", "Failed dashboard sign-in from "+ip)
+		ok, held := s.loginLog.Allow()
+		if held > 0 {
+			s.Activity.Warn("auth.failed", fmt.Sprintf("%d more failed dashboard sign-in(s) in the last minute", held))
+		}
+		if ok {
+			s.Activity.Warn("auth.failed", "Failed dashboard sign-in from "+ip)
+		}
 		// A small fixed delay blunts guessing without holding the connection long.
 		time.Sleep(400 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "invalid_password", "That password is not correct")

@@ -84,6 +84,7 @@ func TestNoPasswordMeansNoLogin(t *testing.T) {
 }
 
 func TestClientIPPrefersTheProxyHeader(t *testing.T) {
+	proxyAddr = "10.0.3.1"
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "10.0.3.1:5555"
 	if got := clientIP(r); got != "10.0.3.1" {
@@ -154,5 +155,15 @@ func TestErrorShape(t *testing.T) {
 	var body map[string]map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["error"]["code"] != "conflict" || body["error"]["message"] != "nope" {
 		t.Fatalf("error body: %s", w.Body.String())
+	}
+}
+
+func TestForwardedForIsBelievedOnlyFromTheProxy(t *testing.T) {
+	proxyAddr = "10.0.3.1"
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.3.27:4444" // another service on the bridge, not the proxy
+	r.Header.Set("X-Forwarded-For", "6.6.6.6")
+	if got := clientIP(r); got != "10.0.3.27" {
+		t.Errorf("a header from a non-proxy peer was believed: %q", got)
 	}
 }

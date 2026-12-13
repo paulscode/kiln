@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"net"
 	"testing"
 	"time"
 
@@ -27,35 +26,26 @@ func csrFor(t *testing.T, key any, cn string) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 }
 
-func TestServerCertificateCoversFixedNameAndHosts(t *testing.T) {
+func TestServerCertificateNamesOnlyTheFixedServerName(t *testing.T) {
 	a, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := a.ServerCertificate([]string{"192.168.1.50", "box.local", "fd00::1"})
+	cert, err := a.ServerCertificate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{config.ServerName, "box.local", "192.168.1.50", "fd00::1"} {
-		if _, err := cert.Leaf.Verify(x509.VerifyOptions{Roots: a.Pool(), DNSName: name}); err != nil {
-			t.Errorf("server certificate does not verify for %q: %v", name, err)
-		}
+	if _, err := cert.Leaf.Verify(x509.VerifyOptions{Roots: a.Pool(), DNSName: config.ServerName}); err != nil {
+		t.Errorf("server certificate does not verify for %q: %v", config.ServerName, err)
 	}
-	if _, err := cert.Leaf.Verify(x509.VerifyOptions{Roots: a.Pool(), DNSName: "other.example"}); err == nil {
-		t.Error("server certificate verified for a name it should not cover")
-	}
-	// Same hosts → same certificate; different hosts → reissued, same key (so the pin holds).
-	again, _ := a.ServerCertificate([]string{"fd00::1", "box.local", "192.168.1.50"})
-	if again != cert {
-		t.Error("the certificate was reissued although the hosts did not change")
+	// Shown to anyone who connects: it must not reveal the server's addresses.
+	if len(cert.Leaf.DNSNames) != 1 || len(cert.Leaf.IPAddresses) != 0 {
+		t.Errorf("the certificate lists more than the server name: %v %v", cert.Leaf.DNSNames, cert.Leaf.IPAddresses)
 	}
 	pin := a.Info().Pin
-	other, _ := a.ServerCertificate([]string{"10.0.0.9"})
-	if other == cert || !other.Leaf.IPAddresses[0].Equal(net.ParseIP("10.0.0.9")) && len(other.Leaf.IPAddresses) == 0 {
-		t.Error("the certificate did not follow the new hosts")
-	}
-	if a.Info().Pin != pin {
-		t.Error("the public-key pin changed when the certificate was reissued")
+	again, _ := a.ServerCertificate()
+	if again != cert || a.Info().Pin != pin {
+		t.Error("the certificate or its pin changed between calls")
 	}
 }
 

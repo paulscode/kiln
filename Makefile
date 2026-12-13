@@ -160,8 +160,10 @@ test-builds: guard-signed guard-universal javascript/index.js ## Fast x86_64-onl
 release-builds: guard-signed javascript/index.js ## Universal release build -> builds/<version>/
 	@dirty="$$(git status --porcelain -- $(BUILD_INPUTS) 2>/dev/null)"; \
 	if [ -n "$$dirty" ]; then \
-	  printf '\033[1;33mUncommitted changes in files this package is built from:\033[0m\n%s\n' "$$dirty"; \
-	  printf '\033[1;33mThe package records the last commit (marked "-modified" when tracked files differ). Commit first if this is a release.\033[0m\n'; \
+	  printf '\033[1;31mUncommitted changes in files this package is built from:\033[0m\n%s\n' "$$dirty"; \
+	  if [ "$(FORCE)" != 1 ]; then \
+	    printf 'A release must be built from a commit. Commit first, or set FORCE=1 to build anyway.\n'; exit 1; \
+	  fi; \
 	fi
 	rm -rf $(BUILD_DIR)
 	mkdir -p $(BUILD_DIR)

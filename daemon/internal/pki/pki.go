@@ -199,17 +199,16 @@ func (a *Authority) Info() model.CaInfo {
 	}
 }
 
-// ServerCertificate returns the build port's certificate, valid for the fixed server name
-// and for every host in hosts. It is reissued when the host set changes or expiry is near.
-func (a *Authority) ServerCertificate(hosts []string) (*tls.Certificate, error) {
+// ServerCertificate returns the build port's certificate, valid for the fixed server name.
+// It is reissued as expiry nears, always for the same key (so the enrollment pin holds).
+func (a *Authority) ServerCertificate() (*tls.Certificate, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	set := map[string]bool{config.ServerName: true, "localhost": true, "127.0.0.1": true, "::1": true}
-	for _, h := range hosts {
-		if h = strings.TrimSpace(h); h != "" {
-			set[h] = true
-		}
-	}
+	// The fixed server name only. Every client verifies that name (buildx's servername=, the
+	// enrollment script's pinned key), and the certificate is shown to anyone who connects:
+	// listing the server's addresses in it would tell a scanner on a published port the LAN
+	// addresses, the .local name and any onion address.
+	set := map[string]bool{config.ServerName: true}
 	names := make([]string, 0, len(set))
 	for h := range set {
 		names = append(names, h)

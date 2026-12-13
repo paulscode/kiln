@@ -129,7 +129,7 @@ func (n *Notifier) deliver(ctx context.Context, t model.NotifyTarget, msg Messag
 		if err != nil {
 			return err
 		}
-		req.Header.Set("Title", "["+msg.Node+"] "+msg.Title)
+		req.Header.Set("Title", headerSafe("["+msg.Node+"] "+msg.Title))
 		switch msg.Level {
 		case "error":
 			req.Header.Set("Priority", "high")
@@ -200,4 +200,19 @@ func (n *Notifier) Run(stop <-chan struct{}) {
 			}
 		}
 	}
+}
+
+// headerSafe drops what an HTTP header cannot carry (any control character would make the
+// request fail, and the notification with it) and keeps it to a sensible length.
+func headerSafe(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if len(s) > 250 {
+		s = s[:250]
+	}
+	return s
 }

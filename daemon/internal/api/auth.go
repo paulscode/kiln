@@ -8,12 +8,15 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/paulscode/kiln/daemon/internal/fsutil"
+	"github.com/paulscode/kiln/daemon/internal/netaddr"
 )
 
 const (
@@ -23,6 +26,7 @@ const (
 	maxSessions     = 64
 	loginFailLimit  = 5
 	loginFailWindow = 10 * time.Minute
+	maxFailEntries  = 4096
 )
 
 type session struct {
@@ -131,6 +135,11 @@ func (a *auth) run(stop <-chan struct{}) {
 func (a *auth) flush() {
 	a.mu.Lock()
 	now := time.Now()
+	for k, f := range a.fails {
+		if now.Sub(f.first) > time.Hour && now.After(f.lockUntil) {
+			delete(a.fails, k)
+		}
+	}
 	for k, s := range a.sessions {
 		if now.Sub(s.Created) > sessionLifetime || now.Sub(s.LastSeen) > sessionIdle {
 			delete(a.sessions, k)
@@ -162,22 +171,51 @@ func randToken(n int) string {
 // clientIP is the address the request came from. Behind StartOS every request arrives
 // through its proxy. Only the last X-Forwarded-For entry is the proxy's own observation;
 // anything before it may have been sent by the client, so it is never used.
+// proxyAddr is the address the StartOS reverse proxy connects from: the container's default
+// gateway. X-Forwarded-For is believed only from it; anyone else reaching the port directly
+// (another service on the bridge, a build sharing the service's network) could invent it.
+var proxyAddr = defaultGateway()
+
+// defaultGateway reads the IPv4 default route from /proc/net/route.
+func defaultGateway() string {
+	data, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[1] != "00000000" {
+			continue
+		}
+		g, err := strconv.ParseUint(f[2], 16, 32)
+		if err != nil {
+			continue
+		}
+		return net.IPv4(byte(g), byte(g>>8), byte(g>>16), byte(g>>24)).String()
+	}
+	return ""
+}
+
 func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if proxyAddr == "" || host != proxyAddr {
+		return host
+	}
 	if xffs := r.Header.Values("X-Forwarded-For"); len(xffs) > 0 {
 		all := strings.Split(xffs[len(xffs)-1], ",")
 		if ip := net.ParseIP(strings.TrimSpace(all[len(all)-1])); ip != nil {
 			return ip.String()
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
 	return host
 }
 
 // locked reports whether ip must wait before trying to log in again.
 func (a *auth) locked(ip string) (bool, int) {
+	ip = netaddr.Key(ip)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	f := a.fails[ip]
@@ -191,15 +229,26 @@ func (a *auth) locked(ip string) (bool, int) {
 }
 
 func (a *auth) recordFailure(ip string) {
+	ip = netaddr.Key(ip)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
-	for k, f := range a.fails {
-		if now.Sub(f.first) > time.Hour && now.After(f.lockUntil) {
-			delete(a.fails, k)
+	f := a.fails[ip]
+	if f == nil && len(a.fails) >= maxFailEntries {
+		// Bounded: expired entries are swept by flush; if the table is still full, drop
+		// entries that are not locking anyone out.
+		for k, old := range a.fails {
+			if now.After(old.lockUntil) {
+				delete(a.fails, k)
+				if len(a.fails) < maxFailEntries/2 {
+					break
+				}
+			}
+		}
+		if len(a.fails) >= maxFailEntries {
+			return
 		}
 	}
-	f := a.fails[ip]
 	if f == nil || (now.Sub(f.first) > loginFailWindow && now.After(f.lockUntil)) {
 		f = &failState{first: now}
 		a.fails[ip] = f

@@ -121,12 +121,12 @@ func (s *Store) started(ctx context.Context, ctl controlapi.ControlClient, rec *
 	s.mu.Lock()
 	b := s.builds[rec.Ref]
 	created := false
-	if b == nil {
+	if b == nil || !b.running {
+		// A finished ref seen starting again is a new build: BuildKit accepts a ref that is
+		// no longer running, and replaces its own record of the old one. Kiln does the same
+		// rather than let the new build run unrecorded.
 		b = s.newBuildLocked(rec)
 		created = true
-	} else if !b.running {
-		s.mu.Unlock()
-		return
 	}
 	follow := !b.statusOpen && !b.statusDone
 	if follow {
@@ -155,7 +155,7 @@ func completionOf(rec *controlapi.BuildHistoryRecord) *completion {
 		c.at = *t
 	}
 	if rec.Error != nil && rec.Error.Code != 0 {
-		c.err = rec.Error.Message
+		c.err = clean(rec.Error.Message, maxErrorLen, true)
 		c.status = model.BuildFailed
 		// gRPC code 1 is CANCELLED: the client went away or pressed Ctrl-C.
 		if rec.Error.Code == 1 || strings.Contains(c.err, "context canceled") {
@@ -266,13 +266,20 @@ func (s *Store) apply(ref string, resp *controlapi.StatusResponse) {
 	for _, v := range resp.Vertexes {
 		st := b.steps[v.Digest]
 		if st == nil {
-			st = &model.BuildStep{ID: v.Digest, Index: len(b.steps), Inputs: []string{}}
+			if len(b.steps) >= maxStepsPerBuild {
+				continue
+			}
+			st = &model.BuildStep{ID: clean(v.Digest, 128, false), Index: len(b.steps), Inputs: []string{}}
 			b.steps[v.Digest] = st
 		}
-		st.Name = v.Name
-		st.Stage = stageOf(v.Name)
-		st.Internal = isInternal(v.Name)
-		st.Inputs = append([]string{}, v.Inputs...)
+		st.Name = clean(v.Name, maxNameLen, false)
+		st.Stage = stageOf(st.Name)
+		st.Internal = isInternal(st.Name)
+		inputs := v.Inputs
+		if len(inputs) > 64 {
+			inputs = inputs[:64]
+		}
+		st.Inputs = append([]string{}, inputs...)
 		st.Cached = v.Cached
 		st.StartedAt = tsPtr(v.Started)
 		st.CompletedAt = tsPtr(v.Completed)
@@ -280,7 +287,7 @@ func (s *Store) apply(ref string, resp *controlapi.StatusResponse) {
 		if st.StartedAt != nil && st.CompletedAt != nil {
 			st.DurationMs = st.CompletedAt.Sub(*st.StartedAt).Milliseconds()
 		}
-		st.Error = v.Error
+		st.Error = clean(v.Error, maxErrorLen, true)
 		st.Status = stepStatus(v)
 		if st.Status != model.StepRunning {
 			st.Progress = nil
@@ -298,7 +305,7 @@ func (s *Store) apply(ref string, resp *controlapi.StatusResponse) {
 			idx = map[string]int{}
 			b.progress[st.ID] = idx
 		}
-		item := model.StepProgress{ID: vs.ID, Name: vs.Name, Current: vs.Current, Total: vs.Total, Done: vs.Completed != nil}
+		item := model.StepProgress{ID: clean(vs.ID, maxFieldLen, false), Name: clean(vs.Name, maxFieldLen, false), Current: vs.Current, Total: vs.Total, Done: vs.Completed != nil}
 		if item.Name == "" {
 			item.Name = vs.ID
 		}

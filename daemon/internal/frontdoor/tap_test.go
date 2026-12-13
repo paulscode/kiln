@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math/rand"
 	"testing"
+	"time"
 
 	controlapi "github.com/moby/buildkit/api/services/control"
 	"golang.org/x/net/http2"
@@ -28,13 +29,13 @@ func newClientStream() *clientStream {
 	return c
 }
 
-func (c *clientStream) headers(stream uint32, path string, split, padded bool) {
+func (c *clientStream) headers(stream uint32, path string, split, padded bool, extra ...hpack.HeaderField) {
 	c.hb.Reset()
-	for _, f := range []hpack.HeaderField{
+	for _, f := range append([]hpack.HeaderField{
 		{Name: ":method", Value: "POST"}, {Name: ":scheme", Value: "https"}, {Name: ":path", Value: path},
 		{Name: ":authority", Value: "kiln"}, {Name: "content-type", Value: "application/grpc"},
 		{Name: "user-agent", Value: "grpc-go/1.85.1"}, {Name: "te", Value: "trailers"},
-	} {
+	}, extra...) {
 		_ = c.enc.WriteField(f)
 	}
 	block := append([]byte(nil), c.hb.Bytes()...)
@@ -78,17 +79,34 @@ func (c *clientStream) other(stream uint32, path string, dataBytes int) {
 	_ = c.fr.WriteData(stream, true, bytes.Repeat([]byte{0xAB}, dataBytes))
 }
 
-func feedInChunks(t *tap, data []byte, rnd *rand.Rand) {
+// feedInChunks feeds data in random pieces, and reports whether the tap let all of it through.
+func feedInChunks(t *tap, data []byte, rnd *rand.Rand) bool {
 	for len(data) > 0 {
 		n := 1 + rnd.Intn(97)
 		if rnd.Intn(8) == 0 {
 			n = 1 + rnd.Intn(9000)
 		}
 		n = min(n, len(data))
-		t.feed(data[:n])
+		if !t.feed(data[:n]) {
+			return false
+		}
 		data = data[n:]
 	}
+	return true
 }
+
+// recorder is a tap policy that allows everything and remembers the Solve refs.
+type recorder struct{ refs []string }
+
+func (r *recorder) solve(ref string, internal bool, _ []string) string {
+	if ref != "" && !internal {
+		r.refs = append(r.refs, ref)
+	}
+	return ""
+}
+func (r *recorder) newSolve() string        { return "" }
+func (r *recorder) bridge([]string) string  { return "" }
+func (r *recorder) session([]string) string { return "" }
 
 func TestTapFindsSolveRefsHoweverTheBytesArrive(t *testing.T) {
 	c := newClientStream()
@@ -105,12 +123,12 @@ func TestTapFindsSolveRefsHoweverTheBytesArrive(t *testing.T) {
 	want := []string{"ref-plain", "ref-continuation", "ref-padded", "ref-last"}
 
 	for seed := int64(0); seed < 40; seed++ {
-		var got []string
-		tp := newTap(func(ref string) { got = append(got, ref) })
-		feedInChunks(tp, c.buf.Bytes(), rand.New(rand.NewSource(seed)))
-		if tp.dead {
-			t.Fatalf("seed %d: the tap gave up on a valid stream", seed)
+		rec := &recorder{}
+		tp := newTap(rec)
+		if !feedInChunks(tp, c.buf.Bytes(), rand.New(rand.NewSource(seed))) {
+			t.Fatalf("seed %d: the tap refused a valid stream: %s", seed, tp.why)
 		}
+		got := rec.refs
 		if len(got) != len(want) {
 			t.Fatalf("seed %d: got %v, want %v", seed, got, want)
 		}
@@ -122,15 +140,17 @@ func TestTapFindsSolveRefsHoweverTheBytesArrive(t *testing.T) {
 	}
 }
 
-func TestTapSwitchesOffOnGarbageWithoutPanicking(t *testing.T) {
+func TestTapRefusesGarbageWithoutPanicking(t *testing.T) {
 	rnd := rand.New(rand.NewSource(1))
 	for i := 0; i < 200; i++ {
 		junk := make([]byte, 1+rnd.Intn(4000))
 		rnd.Read(junk)
-		called := false
-		tp := newTap(func(string) { called = true })
-		tp.feed(junk)
-		if called {
+		rec := &recorder{}
+		tp := newTap(rec)
+		if tp.feed(junk) {
+			t.Fatal("the tap passed garbage")
+		}
+		if len(rec.refs) > 0 {
 			t.Fatal("garbage produced a build ref")
 		}
 	}
@@ -142,7 +162,7 @@ func TestTapSwitchesOffOnGarbageWithoutPanicking(t *testing.T) {
 		for j := 0; j < 6; j++ {
 			data[len(http2.ClientPreface)+rnd.Intn(len(data)-len(http2.ClientPreface))] ^= byte(1 + rnd.Intn(255))
 		}
-		tp := newTap(func(string) {})
+		tp := newTap(&recorder{})
 		feedInChunks(tp, data, rnd)
 	}
 }
@@ -158,9 +178,136 @@ func BenchmarkTapBulkData(b *testing.B) {
 	b.SetBytes(int64(len(data)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		tp := newTap(func(string) {})
+		tp := newTap(&recorder{})
 		for off := 0; off < len(data); off += copyBufferSize {
 			tp.feed(data[off:min(off+copyBufferSize, len(data))])
 		}
+	}
+}
+
+// rigPolicy runs the tap against the door's real claim rules, for one client's connection.
+func rigPolicy(cl *claims, client string, conn uint64, gate func() string) tapPolicy {
+	return claimPolicy{cl, client, conn, gate}
+}
+
+type claimPolicy struct {
+	cl     *claims
+	client string
+	conn   uint64
+	gate   func() string
+}
+
+func (p claimPolicy) solve(ref string, _ bool, sessions []string) string {
+	if why := p.cl.take("session", p.client, p.conn, sessions...); why != "" {
+		return why
+	}
+	return p.cl.take("build", p.client, p.conn, ref)
+}
+func (p claimPolicy) newSolve() string {
+	if p.gate != nil {
+		return p.gate()
+	}
+	return ""
+}
+func (p claimPolicy) bridge(ids []string) string { return p.cl.take("build", p.client, p.conn, ids...) }
+func (p claimPolicy) session(ids []string) string {
+	return p.cl.take("session", p.client, p.conn, ids...)
+}
+
+func bridgeCall(c *clientStream, stream uint32, header, buildID string) {
+	c.headers(stream, "/moby.buildkit.v1.frontend.LLBBridge/Return", false, false, hpack.HeaderField{Name: header, Value: buildID})
+	_ = c.fr.WriteData(stream, true, grpcFrame(nil))
+}
+
+func TestTapStopsOneClientActingOnAnothersBuild(t *testing.T) {
+	cl := newClaims()
+
+	// The victim starts a build and opens its session; its frontend calls may race ahead
+	// of its own Solve, as buildx's do.
+	v := newClientStream()
+	bridgeCall(v, 1, buildIDHeader, "victim-ref")
+	v.solve(3, "victim-ref", false, false, 1)
+	v.headers(5, "/moby.buildkit.v1.Control/Session", false, false, hpack.HeaderField{Name: "X-Docker-Expose-Session-Uuid", Value: "victim-session"})
+	vt := newTap(rigPolicy(cl, "victim", 1, nil))
+	if !vt.feed(v.buf.Bytes()) {
+		t.Fatalf("the victim's own build was refused: %s", vt.why)
+	}
+
+	attacks := map[string]func(c *clientStream){
+		"frontend call":           func(c *clientStream) { bridgeCall(c, 1, buildIDHeader, "victim-ref") },
+		"frontend call, odd case": func(c *clientStream) { bridgeCall(c, 1, "BuildKit-ControlAPI-BuildID", "victim-ref") },
+		"build id on another service": func(c *clientStream) {
+			c.headers(1, "//moby.buildkit.v1.frontend.LLBBridge/Return", false, false, hpack.HeaderField{Name: buildIDHeader, Value: "victim-ref"})
+		},
+		"reuse of the ref": func(c *clientStream) { c.solve(1, "victim-ref", false, false, 1) },
+		"session takeover": func(c *clientStream) {
+			c.headers(1, "/moby.buildkit.v1.Control/Session", false, false, hpack.HeaderField{Name: sessionHeader, Value: "victim-session"})
+		},
+		"solve in another's session": func(c *clientStream) {
+			c.headers(1, solvePath, false, false)
+			msg, _ := (&controlapi.SolveRequest{Ref: "fresh", Session: "victim-session"}).MarshalVT()
+			_ = c.fr.WriteData(1, true, grpcFrame(msg))
+		},
+		"local context from another's session": func(c *clientStream) {
+			c.headers(1, solvePath, false, false)
+			msg, _ := (&controlapi.SolveRequest{Ref: "fresh2", FrontendAttrs: map[string]string{"Local-SessionID:context": "victim-session"}}).MarshalVT()
+			_ = c.fr.WriteData(1, true, grpcFrame(msg))
+		},
+		"two build ids": func(c *clientStream) {
+			c.headers(1, "/moby.buildkit.v1.frontend.LLBBridge/Return", false, false, hpack.HeaderField{Name: buildIDHeader, Value: "mine"}, hpack.HeaderField{Name: buildIDHeader, Value: "victim-ref"})
+		},
+		"compressed solve": func(c *clientStream) {
+			c.headers(1, solvePath, false, false)
+			_ = c.fr.WriteData(1, true, []byte{1, 0, 0, 0, 0})
+		},
+	}
+	for name, attack := range attacks {
+		a := newClientStream()
+		attack(a)
+		at := newTap(rigPolicy(cl, "attacker", 2, nil))
+		if feedInChunks(at, a.buf.Bytes(), rand.New(rand.NewSource(1))) {
+			t.Errorf("%s: was let through", name)
+		}
+	}
+
+	// The attacker's own build, frontend calls and session are fine.
+	a := newClientStream()
+	a.solve(1, "attacker-ref", false, false, 1)
+	bridgeCall(a, 3, buildIDHeader, "attacker-ref")
+	at := newTap(rigPolicy(cl, "attacker", 3, nil))
+	if !at.feed(a.buf.Bytes()) {
+		t.Fatalf("the attacker's own build was refused: %s", at.why)
+	}
+
+	// After the victim disconnects its ids stay its own through the grace period, and
+	// are free after it.
+	now := time.Now()
+	cl.now = func() time.Time { return now }
+	cl.release(1)
+	if why := cl.take("build", "attacker", 4, "victim-ref"); why == "" {
+		t.Fatal("a just-closed build was claimable by another client")
+	}
+	if why := cl.take("build", "victim", 5, "victim-ref"); why != "" {
+		t.Fatalf("the victim could not reconnect to its build: %s", why)
+	}
+	cl.release(5)
+	now = now.Add(claimGrace + time.Second)
+	if why := cl.take("build", "attacker", 6, "victim-ref"); why != "" {
+		t.Fatalf("an expired claim was still held: %s", why)
+	}
+}
+
+func TestTapHoldsNewBuildsWhileTheGateIsClosed(t *testing.T) {
+	closed := "kiln: paused"
+	c := newClientStream()
+	c.other(1, "/moby.buildkit.v1.Control/Status", 5)
+	tp := newTap(rigPolicy(newClaims(), "a", 1, func() string { return closed }))
+	if !tp.feed(c.buf.Bytes()) {
+		t.Fatalf("a non-Solve request was refused: %s", tp.why)
+	}
+	c.buf.Reset()
+	c.solve(3, "ref", false, false, 1)
+	if tp.feed(c.buf.Bytes()) || tp.why != closed {
+		t.Fatalf("a Solve went through a closed gate (why %q)", tp.why)
 	}
 }

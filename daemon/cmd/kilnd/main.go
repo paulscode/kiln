@@ -30,6 +30,7 @@ import (
 	"github.com/paulscode/kiln/daemon/internal/netpolicy"
 	"github.com/paulscode/kiln/daemon/internal/notify"
 	"github.com/paulscode/kiln/daemon/internal/pki"
+	"github.com/paulscode/kiln/daemon/internal/runcshim"
 	"github.com/paulscode/kiln/daemon/internal/settings"
 	"github.com/paulscode/kiln/daemon/internal/stats"
 	"github.com/paulscode/kiln/daemon/internal/storage"
@@ -39,6 +40,9 @@ import (
 var version = "0.0.0-dev"
 
 func main() {
+	if filepath.Base(os.Args[0]) == runcshim.Name {
+		runcshim.Main()
+	}
 	config.Version = version
 	cmd := "serve"
 	if len(os.Args) > 1 {
@@ -149,7 +153,9 @@ func serve() error {
 	}
 	bs.OnFinished = notifier.BuildFinished
 	bs.OnIdle = func() { sm.Kick("gc") }
-	sm.ActiveBuilds = bs.ActiveCount
+	// Running containers count too: a build Kiln has no record of (BuildKit keeps none for
+	// internal solves) still writes to the disk.
+	sm.ActiveBuilds = func() int { return bs.ActiveCount() + sampler.ActiveSteps() }
 	reg.OnRevoke(door.DropClient)
 	gov.OnOOM = func(kills, limit, avail int64) {
 		msg := fmt.Sprintf("Memory guard: %d build process(es) were stopped for exceeding the memory available to builds (cap %s, host had %s available).",
@@ -185,6 +191,17 @@ func serve() error {
 	go sm.Run(stop)
 	go notifier.Run(stop)
 	go srv.Run(stop)
+	netpolicy.ServerAddrs = book.Hosts
+	book.OnChange(func() {
+		if es := eng.Status(); es.NetworkMode == model.NetIsolated && (es.State == model.EngineRunning || es.State == model.EnginePaused) {
+			if err := netpolicy.BlockServerAddrs(); err != nil {
+				log.Warn("could not add the server's new addresses to the build firewall", "error", err)
+			}
+		}
+	})
+	go netpolicy.IsolatePorts(stop, func(err error) {
+		log.Warn("could not isolate build steps from each other on the build bridge", "error", err)
+	})
 	go netpolicy.Watch(stop,
 		func() string {
 			es := eng.Status()

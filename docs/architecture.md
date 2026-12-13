@@ -23,18 +23,24 @@ A reference for anyone changing Kiln. The JSON shapes are defined in
 - **owns the build port** (`internal/frontdoor`): terminates TLS with Kiln's own CA
   (`internal/pki`). A gRPC client (ALPN `h2`, or no ALPN and an HTTP/2 preface, as buildx's remote
   driver sends) must present an enrolled, unrevoked certificate (`internal/clients`), and is then
-  spliced byte for byte to BuildKit's socket. A read-only tap on the stream reads the build ref
-  from each `Solve` request, which is how builds are attributed to workstations. Anything else is
-  HTTP/1.1 and reaches only the enrollment endpoints.
-- **governs build steps** (`internal/governor`, `daemon/shim/kiln-runc`): BuildKit runs the shim
-  in place of runc; for `run`/`create`/`exec` the shim moves itself into `kiln/builds/runc`, so
-  runc creates each container's cgroup next to it under `kiln/builds`. The CPU cap (`cpu.max`),
+  spliced byte for byte to BuildKit's socket. A tap reads each request before it is passed on
+  (`tap.go`, `claims.go`): the build ref of each `Solve` request is how builds are attributed to
+  workstations, and the build and session ids named in each request are claimed by the first
+  workstation to use them. A request naming another workstation's id, a `Solve` while the gate is
+  closed, or anything the tap cannot parse closes the connection. Anything else is HTTP/1.1 and
+  reaches only the enrollment endpoints.
+- **governs build steps** (`internal/governor`, `internal/runcshim`): BuildKit runs the shim
+  (`/usr/local/bin/kiln-runc`, a link to `kilnd`) in place of runc; for `run`/`create`/`exec` the
+  shim removes `CAP_NET_RAW` from the container's process and moves itself into
+  `kiln/builds/runc`, so runc creates each container's cgroup next to it under `kiln/builds`. The CPU cap (`cpu.max`),
   memory cap (`memory.max`, recomputed every 2 s in automatic mode) and process limit apply there,
   live. Pausing with freeze freezes each container's cgroup, never runc's.
 - **firewalls the build network** (`internal/netpolicy`): build steps sit on the `kiln0` bridge
   (`10.212.0.0/16`). `KILN-IN` rejects anything from the bridge to the service container itself;
-  in isolated mode `KILN-FWD` rejects private, link-local, CGNAT, loopback and multicast ranges
-  except DNS to the container's resolver. If the rules cannot be installed, the engine stays down.
+  in isolated mode `KILN-FWD` rejects private, link-local, CGNAT, loopback, multicast and reserved
+  ranges and the server's own public IPv4 addresses (from `addresses.json`), except DNS to the
+  container's resolver. Every port on the bridge is set `isolated`, so steps reach the gateway but
+  not each other. If the rules cannot be installed, the engine stays down.
 - **records builds** (`internal/builds`): follows `ListenBuildHistory` and each build's `Status`
   stream, keeps steps, output (gzip, capped per build) and statistics under `/data/history`, and
   serves live per-build event streams.

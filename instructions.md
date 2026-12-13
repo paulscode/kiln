@@ -77,8 +77,12 @@ A StartOS backup of Kiln saves its settings, its certificate authority, the list
 
 A build runs whatever its Dockerfile says, on this server, inside Kiln's own container. Give a client only to a workstation you trust, as you would an SSH key, and revoke it when that workstation no longer needs it.
 
+All workstations share one build engine and its cache. Each can see the others' builds, including their build arguments, though not take them over. Build anything you sign or publish on a node only you use.
+
 Keep the Build Port on your local network. Do not enable a public address for it unless you have a reason to and understand that anyone holding a client certificate could then build on this server from anywhere.
 
 ## Limitations
+
+- Build steps cannot use `ping` (they have no raw sockets); `curl` and `nc` work.
 
 - Kiln on riscv64 has not yet been run on real hardware. If you try it, please report what you find at <https://github.com/paulscode/kiln/issues>.

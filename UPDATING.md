@@ -47,6 +47,13 @@ docker buildx imagetools inspect golang:1.26-alpine
 
 Copy the top-level `Digest:` and confirm the three platforms are listed.
 
+The runtime packages (`apk add` in the Dockerfile) are not pinned: each build takes the current
+ones from the pinned Alpine release's repository, which are signed by Alpine. Two builds of the
+same commit can therefore differ in those packages; rebuild to pick up their security fixes.
+
+The CI actions in `.github/workflows/ci.yml` are pinned by commit, with the tag in a comment.
+To update one, resolve the new tag (`gh api repos/<owner>/<action>/commits/<tag> --jq .sha`).
+
 ## SDK and start-cli
 
 `@start9labs/start-sdk` is pinned in `package.json`. After a bump, `make check` must pass, and
@@ -73,10 +80,17 @@ then enroll a workstation from the dashboard and run a build through it.
 
 ## Cutting a release
 
+Build releases on a builder whose nodes only you use. A Kiln node is shared by everyone enrolled
+on it, cache included (see SECURITY.md), so a node others build on is fine for testing and not for
+the bytes you sign.
+
 ```sh
 BUILDX_BUILDER=<builder> make release-builds   # builds/<version>/kiln-040.s9pk + SHA256SUMS
 make verify                                    # checks all three architectures are present
 ```
+
+`release-builds` refuses while files the package is built from have uncommitted changes, so the
+package's recorded commit is the code inside it.
 
 Sign `builds/<version>/SHA256SUMS` offline and put `SHA256SUMS.asc` beside it. After that the
 Makefile refuses to rebuild that version (`FORCE=1` overrides, and invalidates the signature).

@@ -6,8 +6,9 @@
 //   - "h2" is gRPC, i.e. docker buildx or buildctl. The client must present a certificate
 //     that is enrolled and not revoked. The connection is then spliced, byte for byte, to
 //     buildkitd's unix socket. Nothing is rewritten, so BuildKit's protocol cannot be broken
-//     here; a read-only tap watches the request headers to learn which client started which
-//     build.
+//     here. A tap reads each request before it is passed on, to learn which client started
+//     which build and to refuse requests aimed at another client's build or session (see
+//     tap.go); a refused request closes the connection.
 //   - anything else is treated as HTTP/1.1 and reaches only the enrollment endpoints, which
 //     need a one-time code instead of a certificate.
 //
@@ -35,11 +36,13 @@ import (
 	"github.com/paulscode/kiln/daemon/internal/activity"
 	"github.com/paulscode/kiln/daemon/internal/addresses"
 	"github.com/paulscode/kiln/daemon/internal/clients"
+	"github.com/paulscode/kiln/daemon/internal/netaddr"
 	"github.com/paulscode/kiln/daemon/internal/pki"
 )
 
 const (
-	handshakeTimeout = 15 * time.Second
+	maxPending       = 256
+	handshakeTimeout = 10 * time.Second
 	copyBufferSize   = 128 << 10
 )
 
@@ -96,6 +99,9 @@ type Door struct {
 
 	rejectMu   sync.Mutex
 	rejectSeen map[string]time.Time
+	rejectLog  *activity.Throttle
+	pending    chan struct{} // slots for connections not yet authenticated
+	claims     *claims
 }
 
 type Options struct {
@@ -119,6 +125,9 @@ func New(o Options) *Door {
 		book: o.Book, act: o.Activity, log: o.Log,
 		conns:      map[uint64]*conn{},
 		rejectSeen: map[string]time.Time{},
+		rejectLog:  activity.NewThrottle(20),
+		pending:    make(chan struct{}, maxPending),
+		claims:     newClaims(),
 		httpLn:     newChanListener(),
 	}
 	d.enroll = newEnroller(o.CA, o.Clients, o.Book, o.NodeName, o.Platform, o.Log)
@@ -146,7 +155,7 @@ func (d *Door) tlsConfig() *tls.Config {
 		NextProtos: []string{"http/1.1", "h2"},
 		ClientAuth: tls.VerifyClientCertIfGiven,
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			cert, err := d.ca.ServerCertificate(d.book.Hosts())
+			cert, err := d.ca.ServerCertificate()
 			if err != nil {
 				return nil, err
 			}
@@ -175,6 +184,9 @@ func (d *Door) Serve(ctx context.Context) error {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          slog.NewLogLogger(d.log.Handler(), slog.LevelDebug),
 	}
+	// One request per connection: enrollment needs no more, and a kept-alive connection would
+	// let a stranger hold it open indefinitely.
+	srv.SetKeepAlivesEnabled(false)
 	go func() { _ = srv.Serve(d.httpLn) }()
 	go func() {
 		<-ctx.Done()
@@ -203,6 +215,14 @@ func (d *Door) Serve(ctx context.Context) error {
 			time.Sleep(250 * time.Millisecond)
 			continue
 		}
+		// At most maxPending connections may sit before authentication; past that, new ones
+		// are closed at once rather than let a stranger hold open file descriptors.
+		select {
+		case d.pending <- struct{}{}:
+		default:
+			raw.Close()
+			continue
+		}
 		go d.handle(ctx, raw, cfg)
 	}
 }
@@ -216,6 +236,14 @@ func remoteIP(addr net.Addr) string {
 }
 
 func (d *Door) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
+	var released bool
+	release := func() {
+		if !released {
+			released = true
+			<-d.pending
+		}
+	}
+	defer release()
 	if tc, ok := raw.(*net.TCPConn); ok {
 		// Notice a workstation that vanished, so its build is canceled rather than orphaned.
 		_ = tc.SetKeepAlive(true)
@@ -291,6 +319,13 @@ func (d *Door) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
 		return
 	}
 	d.clients.ConnOpened(id, remote)
+	release() // authenticated: no longer counts against the pre-authentication limit
+	// The handshake checked the certificate's dates; a connection must not outlive them.
+	expiry := time.AfterFunc(time.Until(state.PeerCertificates[0].NotAfter), func() {
+		d.log.Info("build port: closed a connection whose certificate expired", "client", name, "remote", remote)
+		c.close()
+	})
+	defer expiry.Stop()
 
 	d.splice(c)
 
@@ -312,19 +347,27 @@ func nameSuffix(name string) string {
 // minute per remote address, so a retrying client cannot flood the activity feed).
 func (d *Door) reject(c net.Conn, remote, clientID string, code codes.Code, clientMsg, logMsg string) {
 	refuse(c, code, clientMsg)
+	key := netaddr.Key(remote)
 	d.rejectMu.Lock()
 	now := time.Now()
-	for k, t := range d.rejectSeen {
-		if now.Sub(t) > 10*time.Minute {
-			delete(d.rejectSeen, k)
+	last, seen := d.rejectSeen[key]
+	fresh := !seen || now.Sub(last) > time.Minute
+	if fresh {
+		if len(d.rejectSeen) >= 4096 {
+			// Bounded: forget the whole table rather than grow with an attacker's addresses.
+			d.rejectSeen = map[string]time.Time{}
 		}
-	}
-	last, seen := d.rejectSeen[remote]
-	if !seen || now.Sub(last) > time.Minute {
-		d.rejectSeen[remote] = now
+		d.rejectSeen[key] = now
 	}
 	d.rejectMu.Unlock()
-	if !seen || now.Sub(last) > time.Minute {
+	if !fresh {
+		return
+	}
+	ok, held := d.rejectLog.Allow()
+	if held > 0 {
+		d.act.Warn("client.rejected", fmt.Sprintf("Refused %d more connection(s) from other addresses in the last minute", held))
+	}
+	if ok {
 		d.act.Warn("client.rejected", fmt.Sprintf("Refused a connection from %s: %s", remote, logMsg), activity.Client(clientID))
 	}
 }
@@ -379,13 +422,58 @@ func grpcMessage(msg string) string {
 	return b.String()
 }
 
+// connPolicy is what one connection's tap checks requests against.
+type connPolicy struct {
+	d *Door
+	c *conn
+}
+
+func (p connPolicy) solve(ref string, internal bool, sessions []string) string {
+	if why := p.d.claims.take("session", p.c.clientID, p.c.id, sessions...); why != "" {
+		return why
+	}
+	if why := p.d.claims.take("build", p.c.clientID, p.c.id, ref); why != "" {
+		return why
+	}
+	if ref != "" && !internal {
+		p.d.attr.Attribute(ref, p.c.clientID, p.c.id)
+	}
+	return ""
+}
+
+// newSolve keeps a paused or guarded node from starting builds on a connection that was
+// opened before the gate closed.
+func (p connPolicy) newSolve() string {
+	if open, _, reason := p.d.gate.Gate(); !open {
+		return reason
+	}
+	return ""
+}
+
+func (p connPolicy) bridge(ids []string) string {
+	return p.d.claims.take("build", p.c.clientID, p.c.id, ids...)
+}
+
+func (p connPolicy) session(ids []string) string {
+	return p.d.claims.take("session", p.c.clientID, p.c.id, ids...)
+}
+
 // splice shuttles bytes between the client and buildkitd until either side closes.
 func (d *Door) splice(c *conn) {
-	tap := newTap(func(ref string) { d.attr.Attribute(ref, c.clientID, c.id) })
-	defer tap.close()
+	tap := newTap(connPolicy{d, c})
+	defer d.claims.release(c.id)
 	done := make(chan struct{}, 2)
 	go func() {
-		d.copy(c.up, c.client, &c.in, &d.totalIn, tap)
+		if why := d.copy(c.up, c.client, &c.in, &d.totalIn, tap); why != "" {
+			d.log.Warn("build port: closed a connection", "client", c.clientID, "remote", c.remote, "reason", why)
+			if ok, held := d.rejectLog.Allow(); ok {
+				if held > 0 {
+					d.act.Warn("client.rejected", fmt.Sprintf("Refused %d more connection(s) in the last minute", held))
+				}
+				d.act.Warn("client.rejected", fmt.Sprintf("Closed a build connection from %s: %s", c.remote, why), activity.Client(c.clientID))
+			}
+			c.close()
+		}
 		// Let buildkitd see the end of the request stream but keep reading its replies.
 		if u, ok := c.up.(*net.UnixConn); ok {
 			_ = u.CloseWrite()
@@ -406,22 +494,24 @@ func (d *Door) splice(c *conn) {
 	c.close()
 }
 
-func (d *Door) copy(dst io.Writer, src io.Reader, per, total *atomic.Int64, tap *tap) {
+// copy moves bytes from src to dst until either fails. With a tap, it returns the tap's
+// reason if the tap refused the bytes (which are then not written).
+func (d *Door) copy(dst io.Writer, src io.Reader, per, total *atomic.Int64, tap *tap) string {
 	buf := make([]byte, copyBufferSize)
 	for {
 		n, rerr := src.Read(buf)
 		if n > 0 {
-			if tap != nil {
-				tap.feed(buf[:n])
+			if tap != nil && !tap.feed(buf[:n]) {
+				return tap.why
 			}
 			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
+				return ""
 			}
 			per.Add(int64(n))
 			total.Add(int64(n))
 		}
 		if rerr != nil {
-			return
+			return ""
 		}
 	}
 }

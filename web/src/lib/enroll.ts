@@ -31,7 +31,23 @@ export const safe = (s: string) =>
  * because the workstation does not know this server's CA yet; `--pinnedpubkey` still makes
  * curl refuse any server whose key is not this one.
  */
+// Values from the server go into a shell command the user pastes. They are checked against
+// what the build port itself accepts, so a hostile value can never become shell syntax.
+const HOST = /^[A-Za-z0-9.:-]{1,253}$/
+const PIN = /^sha256\/\/[A-Za-z0-9+/]{43}=$/
+const CODE = /^[A-Za-z0-9-]{4,24}$/
+const PLATFORM = /^[a-z0-9]+\/[a-z0-9]+(\/[a-z0-9]+)?$/
+const NAME = /^[a-z0-9.-]{1,63}$/
+
+const REFUSED = "echo 'kiln: this page received a value it will not put in a command; reload it' >&2; false"
+
+function sane(e: Endpoint, more: [RegExp, string][]): boolean {
+  if (!HOST.test(e.host) || !Number.isInteger(e.port) || e.port < 1 || e.port > 65535) return false
+  return more.every(([re, v]) => re.test(v))
+}
+
 export function enrollCommand(o: EnrollOptions): string {
+  if (!sane(o.endpoint, [[PIN, o.pin], [CODE, o.code]])) return REFUSED
   const q = new URLSearchParams({ builder: safe(o.builder), node: safe(o.node), mode: o.mode })
   if (o.local) q.set('local', '1')
   q.set('host', o.endpoint.host)
@@ -50,6 +66,7 @@ export interface ManualOptions {
 
 /** The `docker buildx create` line for certificates already on disk under ~/.kiln/<node>/. */
 export function buildxCreate(o: ManualOptions): string {
+  if (!sane(o.endpoint, [[PLATFORM, o.platform], [NAME, o.serverName]])) return REFUSED
   const dir = `$HOME/.kiln/${safe(o.node)}`
   return [
     `docker buildx create --name ${safe(o.builder)}${o.mode === 'append' ? ' --append' : ''} --driver remote \\`,

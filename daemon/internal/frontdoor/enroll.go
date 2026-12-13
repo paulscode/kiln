@@ -18,6 +18,7 @@ import (
 	"github.com/paulscode/kiln/daemon/internal/addresses"
 	"github.com/paulscode/kiln/daemon/internal/clients"
 	"github.com/paulscode/kiln/daemon/internal/config"
+	"github.com/paulscode/kiln/daemon/internal/netaddr"
 	"github.com/paulscode/kiln/daemon/internal/pki"
 )
 
@@ -51,6 +52,7 @@ func newEnroller(ca *pki.Authority, cl *clients.Registry, book *addresses.Book, 
 }
 
 func (e *enroller) blocked(ip string) bool {
+	ip = netaddr.Key(ip)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	w := e.fails[ip]
@@ -65,6 +67,7 @@ func (e *enroller) blocked(ip string) bool {
 }
 
 func (e *enroller) fail(ip string) {
+	ip = netaddr.Key(ip)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for k, w := range e.fails {
@@ -74,8 +77,18 @@ func (e *enroller) fail(ip string) {
 	}
 	w := e.fails[ip]
 	if w == nil && len(e.fails) >= 4096 {
-		// Many addresses at once (IPv6 rotation): start over rather than grow without bound.
-		e.fails = map[string]*failWindow{}
+		// Bounded: drop the oldest window, never one that is currently blocking.
+		var oldest string
+		var at time.Time
+		for k, fw := range e.fails {
+			if fw.n < failLimit && (oldest == "" || fw.start.Before(at)) {
+				oldest, at = k, fw.start
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		delete(e.fails, oldest)
 	}
 	if w == nil {
 		w = &failWindow{start: time.Now()}

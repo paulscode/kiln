@@ -4,12 +4,14 @@
 package builds
 
 import (
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/paulscode/kiln/daemon/internal/activity"
 	"github.com/paulscode/kiln/daemon/internal/events"
@@ -170,13 +172,72 @@ func contextDir(p string) string {
 
 // redactSource removes credentials embedded in a VCS URL.
 func redactSource(source string) string {
-	if i := strings.Index(source, "://"); i >= 0 {
+	if strings.Contains(source, "://") {
+		if u, err := url.Parse(source); err == nil {
+			u.User = nil
+			return u.String()
+		}
+		// Unparseable: keep only what follows the last '@' before the path, or nothing.
+		i := strings.Index(source, "://")
 		rest := source[i+3:]
-		if at := strings.Index(rest, "@"); at >= 0 && (strings.Index(rest, "/") == -1 || at < strings.Index(rest, "/")) {
+		if at := strings.LastIndex(rest, "@"); at >= 0 {
 			return source[:i+3] + rest[at+1:]
 		}
+		return source
 	}
+	// scp-style "user@host:path" carries a user name only, never a password.
 	return source
+}
+
+// Limits on what a client's build can make Kiln keep: these strings come from the client
+// and reach the dashboard, notifications and the history files.
+const (
+	maxAttributions  = 10000
+	maxStepsPerBuild = 5000
+	maxNameLen       = 2048
+	maxErrorLen      = 16 << 10
+	maxFieldLen      = 512
+	maxArgLen        = 4096
+)
+
+func cleanMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[clean(k, maxFieldLen, false)] = clean(v, maxArgLen, false)
+	}
+	return out
+}
+
+// clean makes a client-supplied string safe to show: no control characters (newlines and
+// tabs in multi-line fields excepted), no bidirectional overrides or invisible characters
+// that could disguise one name as another, and at most max bytes.
+func clean(s string, max int, multiline bool) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\t':
+			if multiline {
+				b.WriteRune(r)
+			} else {
+				b.WriteRune(' ')
+			}
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+		case r >= 0x200b && r <= 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069, r == 0xfeff:
+		default:
+			b.WriteRune(r)
+		}
+		if b.Len() >= max {
+			break
+		}
+	}
+	out := b.String()
+	if len(out) > max {
+		out = out[:max]
+		for len(out) > 0 && !utf8.ValidString(out) {
+			out = out[:len(out)-1]
+		}
+	}
+	return out
 }
 
 // describe fills the summary fields derived from the frontend attributes of a build.
@@ -218,6 +279,15 @@ func describe(d *model.BuildDetail, frontend string, attrs map[string]string, ex
 			d.Labels[name] = v
 		}
 	}
+	d.Target = clean(d.Target, maxFieldLen, false)
+	d.Dockerfile = clean(d.Dockerfile, maxFieldLen, false)
+	d.Source = clean(d.Source, maxFieldLen, false)
+	d.Revision = clean(d.Revision, 128, false)
+	for i := range d.Platforms {
+		d.Platforms[i] = clean(d.Platforms[i], 64, false)
+	}
+	d.BuildArgs = cleanMap(d.BuildArgs)
+	d.Labels = cleanMap(d.Labels)
 	d.Exporters = exporters
 	if d.Exporters == nil {
 		d.Exporters = []string{}
@@ -235,6 +305,10 @@ func describe(d *model.BuildDetail, frontend string, attrs map[string]string, ex
 	case d.Target != "":
 		d.Project = d.Target
 	default:
+		d.Project = "unknown"
+	}
+	d.Project = clean(d.Project, 128, false)
+	if d.Project == "" {
 		d.Project = "unknown"
 	}
 }
@@ -531,9 +605,33 @@ func (s *Store) Attribute(ref, clientID string, connID uint64) {
 			delete(s.attrib, k)
 		}
 	}
-	s.attrib[ref] = attribution{clientID: clientID, connID: connID, at: time.Now()}
+	// The build port refuses a Solve whose ref another client holds, so a claim reaching
+	// here is the requester's own. Still, a running build's owner never changes: its ref
+	// could otherwise be taken over in the dashboard by a second Solve that BuildKit then
+	// refuses. A finished ref claimed again is a new build (see started); the old record
+	// keeps its owner.
 	b, ok := s.builds[ref]
+	if ok && b.running && b.d.ClientID != "" {
+		s.mu.Unlock()
+		return
+	}
+	if a, claimed := s.attrib[ref]; claimed && ok && b.running && a.clientID != clientID {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.attrib) >= maxAttributions {
+		var oldest string
+		var at time.Time
+		for k, a := range s.attrib {
+			if oldest == "" || a.at.Before(at) {
+				oldest, at = k, a.at
+			}
+		}
+		delete(s.attrib, oldest)
+	}
+	s.attrib[ref] = attribution{clientID: clientID, connID: connID, at: time.Now()}
 	var sum model.BuildSummary
+	ok = ok && b.running
 	if ok {
 		b.d.ClientID = clientID
 		b.d.ClientName = s.clients.Name(clientID)

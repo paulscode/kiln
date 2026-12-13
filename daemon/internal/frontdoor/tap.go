@@ -3,21 +3,30 @@ package frontdoor
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 
 	controlapi "github.com/moby/buildkit/api/services/control"
 	"golang.org/x/net/http2/hpack"
 )
 
-// tap is a read-only observer of the client→buildkitd byte stream. It follows HTTP/2
-// framing just closely enough to spot BuildKit "Solve" requests and read the build ref out
-// of them, which is how Kiln knows which client started which build (BuildKit itself does
-// not record that).
+// tap watches the client→buildkitd byte stream, frame by frame, before the bytes are
+// passed on. It follows HTTP/2 framing just closely enough to read each request's headers
+// and the body of BuildKit "Solve" requests. That tells Kiln which client started which
+// build (BuildKit itself does not record that), and lets it refuse the requests BuildKit
+// would let one client make against another client's build:
 //
-// It never changes or delays the bytes it is shown. On anything it does not understand it
-// switches itself off for the rest of the connection; attribution is then simply missing.
+//   - a frontend (LLBBridge) call names its build only by a header; BuildKit accepts any
+//     running build's id from anyone. Kiln passes it only for builds this client started.
+//   - a session stream registers under a client-chosen id, replacing any session already
+//     registered under it. Kiln refuses an id another client's connection holds.
+//
+// It never changes the bytes. When feed returns false the connection must be closed before
+// those bytes are written. That includes anything the tap cannot follow: it fails closed,
+// because a request it cannot read is a request it cannot check.
 type tap struct {
-	onSolve func(ref string)
-	dead    bool
+	pol  tapPolicy
+	dead bool
+	why  string
 
 	prefaceLeft int
 	hdr         [9]byte
@@ -33,9 +42,25 @@ type tap struct {
 	block    bytes.Buffer
 	endOnHdr bool
 
-	dec    *hpack.Decoder
-	path   string
-	solves map[uint32]*bytes.Buffer
+	dec      *hpack.Decoder
+	path     string
+	buildIDs []string
+	sessions []string
+	solves   map[uint32]*bytes.Buffer
+}
+
+// tapPolicy is what the tap asks before letting a request through. Each method returns
+// "" to allow, or the reason for refusing.
+type tapPolicy interface {
+	// solve is a Control/Solve request with this ref, using these sessions; internal
+	// solves leave no history.
+	solve(ref string, internal bool, sessions []string) string
+	// newSolve is the start of a Control/Solve request, before its body is read.
+	newSolve() string
+	// bridge is a frontend (LLBBridge) call carrying these build ids.
+	bridge(buildIDs []string) string
+	// session is a session stream registering these ids.
+	session(ids []string) string
 }
 
 const (
@@ -51,16 +76,28 @@ const (
 
 	clientPreface  = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 	solvePath      = "/moby.buildkit.v1.Control/Solve"
+	controlService = "moby.buildkit.v1.Control"
+	bridgeService  = "moby.buildkit.v1.frontend.LLBBridge"
+	buildIDHeader  = "buildkit-controlapi-buildid"
+	sessionHeader  = "x-docker-expose-session-uuid"
 	maxHeaderBlock = 1 << 20
 	maxSolveBody   = 16 << 20
 	maxSolves      = 64
+	// maxBuffered bounds what one connection's tap holds across all streams at once.
+	maxBuffered = 32 << 20
 )
 
-func newTap(onSolve func(ref string)) *tap {
-	t := &tap{onSolve: onSolve, prefaceLeft: len(clientPreface), solves: map[uint32]*bytes.Buffer{}}
+func newTap(pol tapPolicy) *tap {
+	t := &tap{pol: pol, prefaceLeft: len(clientPreface), solves: map[uint32]*bytes.Buffer{}}
 	t.dec = hpack.NewDecoder(4096, func(f hpack.HeaderField) {
-		if f.Name == ":path" {
+		// gRPC treats metadata names without regard to case, and so must this.
+		switch strings.ToLower(f.Name) {
+		case ":path":
 			t.path = f.Value
+		case buildIDHeader:
+			t.buildIDs = append(t.buildIDs, f.Value)
+		case sessionHeader:
+			t.sessions = append(t.sessions, f.Value)
 		}
 	})
 	// The client's encoder may have been allowed a larger table by buildkitd; accept that.
@@ -69,22 +106,27 @@ func newTap(onSolve func(ref string)) *tap {
 	return t
 }
 
-// close is a no-op: the tap holds nothing that outlives its connection. (It must not touch
-// the tap's state, which belongs to the goroutine calling feed.)
-func (t *tap) close() {}
-
-// feed shows the tap the next bytes of the stream. It must not retain p.
-func (t *tap) feed(p []byte) {
+// feed shows the tap the next bytes of the stream. It returns false if they must not be
+// passed on; the connection is then finished. It must not retain p.
+func (t *tap) feed(p []byte) (ok bool) {
 	if t.dead {
-		return
+		return false
 	}
 	defer func() {
 		if recover() != nil {
-			t.dead = true
+			t.fail("unreadable request stream")
+			ok = false
 		}
 	}()
 	for len(p) > 0 && !t.dead {
 		p = t.step(p)
+	}
+	return !t.dead
+}
+
+func (t *tap) fail(why string) {
+	if !t.dead {
+		t.dead, t.why = true, why
 	}
 }
 
@@ -93,7 +135,7 @@ func (t *tap) step(p []byte) []byte {
 		n := min(t.prefaceLeft, len(p))
 		off := len(clientPreface) - t.prefaceLeft
 		if string(p[:n]) != clientPreface[off:off+n] {
-			t.dead = true
+			t.fail("not an HTTP/2 client")
 			return nil
 		}
 		t.prefaceLeft -= n
@@ -119,7 +161,7 @@ func (t *tap) step(p []byte) []byte {
 			t.collect = false
 		}
 		if t.collect && t.length > maxSolveBody {
-			t.dead = true
+			t.fail("oversized frame")
 			return nil
 		}
 		if t.length == 0 {
@@ -169,7 +211,7 @@ func (t *tap) frame() {
 	case frameHeaders:
 		frag, ok := t.unpad(t.payload, true)
 		if !ok {
-			t.dead = true
+			t.fail("malformed HEADERS frame")
 			return
 		}
 		t.block.Reset()
@@ -178,7 +220,7 @@ func (t *tap) frame() {
 		t.headerFragment(frag)
 	case frameContinuation:
 		if t.headerOf != t.stream {
-			t.dead = true
+			t.fail("malformed CONTINUATION frame")
 			return
 		}
 		t.headerFragment(t.payload)
@@ -189,11 +231,11 @@ func (t *tap) frame() {
 		buf := t.solves[t.stream]
 		data, ok := t.unpad(t.payload, false)
 		if !ok || buf == nil {
-			delete(t.solves, t.stream)
+			t.fail("malformed DATA frame")
 			return
 		}
-		if buf.Len()+len(data) > maxSolveBody {
-			delete(t.solves, t.stream)
+		if buf.Len()+len(data) > maxSolveBody || t.buffered()+len(data) > maxBuffered {
+			t.fail("Solve request too large")
 			return
 		}
 		buf.Write(data)
@@ -208,7 +250,7 @@ func (t *tap) frame() {
 
 func (t *tap) headerFragment(frag []byte) {
 	if t.block.Len()+len(frag) > maxHeaderBlock {
-		t.dead = true
+		t.fail("header block too large")
 		return
 	}
 	t.block.Write(frag)
@@ -217,37 +259,97 @@ func (t *tap) headerFragment(frag []byte) {
 	}
 	// The whole block must go through the decoder even when we do not care about this
 	// stream: HPACK is stateful across the connection.
-	t.path = ""
+	t.path, t.buildIDs, t.sessions = "", t.buildIDs[:0], t.sessions[:0]
 	if _, err := t.dec.Write(t.block.Bytes()); err != nil {
-		t.dead = true
+		t.fail("unreadable header block")
 		return
 	}
 	if err := t.dec.Close(); err != nil {
-		t.dead = true
+		t.fail("unreadable header block")
 		return
 	}
 	t.block.Reset()
 	stream := t.headerOf
 	t.headerOf = 0
-	if t.path == solvePath && !t.endOnHdr && len(t.solves) < maxSolves {
+	if _, open := t.solves[stream]; open {
+		return // trailers of a Solve whose body is still being read
+	}
+	service, method := grpcMethod(t.path)
+	switch {
+	case service == bridgeService || len(t.buildIDs) > 0:
+		// Any request naming a build is checked, whichever service it claims to be for.
+		if why := t.pol.bridge(t.buildIDs); why != "" {
+			t.fail(why)
+		}
+	}
+	if t.dead {
+		return
+	}
+	if len(t.sessions) > 0 {
+		if why := t.pol.session(t.sessions); why != "" {
+			t.fail(why)
+			return
+		}
+	}
+	if service == controlService && method == "Solve" {
+		if why := t.pol.newSolve(); why != "" {
+			t.fail(why)
+			return
+		}
+		if t.endOnHdr {
+			return // no body: BuildKit refuses it
+		}
+		if len(t.solves) >= maxSolves {
+			t.fail("too many Solve requests at once")
+			return
+		}
 		t.solves[stream] = &bytes.Buffer{}
 	}
 }
 
-// solve decodes a gRPC-framed SolveRequest and reports its build ref.
+// grpcMethod splits a request path the way grpc-go routes it.
+func grpcMethod(path string) (service, method string) {
+	p := strings.TrimPrefix(path, "/")
+	i := strings.LastIndex(p, "/")
+	if i < 0 {
+		return "", ""
+	}
+	return p[:i], p[i+1:]
+}
+
+func (t *tap) buffered() int {
+	n := 0
+	for _, b := range t.solves {
+		n += b.Len()
+	}
+	return n
+}
+
+// solve decodes a gRPC-framed SolveRequest and hands its build ref to the policy. A Solve
+// the tap cannot read (compressed, or not one message) is refused: its build would be
+// one Kiln cannot account for.
 func (t *tap) solve(body []byte) {
-	if len(body) < 5 || body[0] != 0 { // compressed messages are not decoded
+	if len(body) < 5 || body[0] != 0 {
+		t.fail("compressed Solve requests are not accepted")
 		return
 	}
 	n := int(binary.BigEndian.Uint32(body[1:5]))
-	if n > len(body)-5 {
+	if n != len(body)-5 {
+		t.fail("malformed Solve request")
 		return
 	}
 	var req controlapi.SolveRequest
-	if err := req.UnmarshalVT(body[5 : 5+n]); err != nil {
+	if err := req.UnmarshalVT(body[5:]); err != nil {
+		t.fail("malformed Solve request")
 		return
 	}
-	if req.Ref != "" && !req.Internal && t.onSolve != nil {
-		t.onSolve(req.Ref)
+	sessions := []string{req.Session}
+	for k, v := range req.FrontendAttrs {
+		if strings.HasPrefix(strings.ToLower(k), "local-sessionid:") {
+			sessions = append(sessions, v)
+		}
+	}
+	if why := t.pol.solve(req.Ref, req.Internal, sessions); why != "" {
+		t.fail(why)
 	}
 }

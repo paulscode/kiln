@@ -42,16 +42,19 @@ FROM --platform=$BUILDPLATFORM ${GOLANG} AS daemon
 WORKDIR /src/daemon
 # go.sum is matched by a glob so a daemon without dependencies (no go.sum) still builds.
 COPY daemon/go.mod daemon/go.su[m] ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
+# No cache mounts for Go in this image: cache mounts are shared by every build on a BuildKit
+# node, and Go trusts its module and build caches on read, so another client's build could
+# plant code in a release. The downloaded modules are verified against go.sum and cached as
+# an ordinary layer instead. (npm's cache is safe to share: npm ci checks every package
+# against the lockfile's integrity hashes.)
+RUN go mod download && go mod verify
 COPY daemon/ ./
 COPY --from=web /src/web/dist/ ./internal/webui/dist/
 # The version comes from the StartOS version file, the one place it is written.
 COPY scripts/version.sh /src/scripts/version.sh
 COPY startos/versions/current.ts /src/startos/versions/current.ts
 ARG TARGETARCH
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    version="$(sh /src/scripts/version.sh upstream)" \
+RUN version="$(sh /src/scripts/version.sh upstream)" \
  && CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" \
     go build -trimpath -ldflags "-s -w -X main.version=${version}" -o /out/kilnd ./cmd/kilnd
 
@@ -76,6 +79,7 @@ LABEL org.opencontainers.image.title="Kiln" \
 RUN apk add --no-cache \
       ca-certificates fuse-overlayfs fuse3 git ip6tables iptables openssh-client pigz xz \
  && ln -s fusermount3 /usr/bin/fusermount \
+ && ln -s kilnd /usr/local/bin/kiln-runc \
  && mkdir -p /data /cache
 
 # buildkitd, buildctl, runc and the CNI plugins bridge networking needs. The upstream image's
@@ -88,9 +92,9 @@ COPY --from=buildkit \
      /usr/bin/buildkit-cni-* \
      /usr/bin/
 
+# kilnd is also the runc shim BuildKit runs in place of runc (/usr/local/bin/kiln-runc, a
+# link made above): it drops CAP_NET_RAW and places each build step under Kiln's cgroup.
 COPY --from=daemon /out/kilnd /usr/local/bin/kilnd
-# BuildKit runs this in place of runc; it places each build step under Kiln's cgroup first.
-COPY --chmod=0755 daemon/shim/kiln-runc /usr/local/bin/kiln-runc
 
 ENV KILN_DATA_DIR=/data \
     KILN_CACHE_DIR=/cache

@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"bufio"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/paulscode/kiln/daemon/internal/activity"
@@ -70,5 +72,22 @@ func TestTheOwnersPauseSurvivesARestart(t *testing.T) {
 	again.state = model.EngineRunning
 	if gateOpen(again) || again.PauseReason() != model.PauseManual {
 		t.Fatal("the owner's pause was lost across a restart")
+	}
+}
+
+func TestLogPumpSurvivesHugeLines(t *testing.T) {
+	huge := strings.Repeat("x", 3<<20)
+	in := "first\n" + huge + "\nlast\n"
+	br := bufio.NewReaderSize(strings.NewReader(in), 64<<10)
+	var got []string
+	for {
+		l, err := readLine(br)
+		if err != nil {
+			break
+		}
+		got = append(got, l)
+	}
+	if len(got) != 3 || got[0] != "first" || got[2] != "last" || len(got[1]) != maxLogLine {
+		t.Fatalf("got %d lines, middle %d bytes", len(got), len(got[1]))
 	}
 }

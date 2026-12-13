@@ -14,11 +14,13 @@ package netpolicy
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -40,7 +42,50 @@ var privateRanges = []string{
 	"169.254.0.0/16", // link-local
 	"100.64.0.0/10",  // carrier-grade NAT, also used by overlay VPNs
 	"127.0.0.0/8",
-	"224.0.0.0/4", // multicast
+	"0.0.0.0/8",
+	"192.0.0.0/24",  // IETF protocol assignments
+	"198.18.0.0/15", // benchmarking
+	"224.0.0.0/4",   // multicast
+	"240.0.0.0/4",   // reserved, and broadcast
+}
+
+// ServerAddrs, when set, lists the server's own addresses (they may be public: a VPS, or a
+// router that loops its public address back). "Isolated" builds may not reach those
+// either, since a connection to them arrives at the server from the inside.
+var ServerAddrs func() []string
+
+// serverIPv4 returns the server's own IPv4 addresses that privateRanges does not cover.
+func serverIPv4() []string {
+	if ServerAddrs == nil {
+		return nil
+	}
+	var out []string
+	for _, h := range ServerAddrs() {
+		ip := net.ParseIP(h)
+		if ip == nil || ip.To4() == nil || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		out = append(out, ip.To4().String())
+	}
+	return out
+}
+
+// BlockServerAddrs adds a rule for each of the server's own addresses not yet blocked.
+// It only ever adds, so it never leaves the chain open while it works.
+func BlockServerAddrs() error {
+	bin, err := exec.LookPath("iptables")
+	if err != nil {
+		return err
+	}
+	for _, ip := range serverIPv4() {
+		if run(bin, "-C", chainFwd, "-d", ip+"/32", "-j", "REJECT") == nil || run(bin, "-C", chainFwd, "-d", ip+"/32", "-j", "DROP") == nil {
+			continue
+		}
+		if err := reject(bin, chainFwd, "-d", ip+"/32"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func run(bin string, args ...string) error {
@@ -106,10 +151,16 @@ func jumpIsFirst(bin, from, chain string) bool {
 	return false
 }
 
-// ipv6Enabled reports whether this network namespace has IPv6 at all.
+// ipv6Enabled reports whether any interface here may have IPv6: an existing one ("all")
+// or one created later, such as a build step's ("default").
 func ipv6Enabled() bool {
-	b, err := os.ReadFile("/proc/sys/net/ipv6/conf/all/disable_ipv6")
-	return err == nil && strings.TrimSpace(string(b)) == "0"
+	for _, conf := range []string{"all", "default", Bridge} {
+		b, err := os.ReadFile("/proc/sys/net/ipv6/conf/" + conf + "/disable_ipv6")
+		if err == nil && strings.TrimSpace(string(b)) == "0" {
+			return true
+		}
+	}
+	return false
 }
 
 func reject(bin, chain string, match ...string) error {
@@ -145,6 +196,11 @@ func Apply(mode string) error {
 		}
 		for _, cidr := range privateRanges {
 			if err := reject(bin, chainFwd, "-d", cidr); err != nil {
+				return err
+			}
+		}
+		for _, ip := range serverIPv4() {
+			if err := reject(bin, chainFwd, "-d", ip+"/32"); err != nil {
 				return err
 			}
 		}
@@ -247,4 +303,50 @@ func Watch(stop <-chan struct{}, mode func() string, onRepair func(error)) {
 			}
 		}
 	}
+}
+
+// IsolatePorts keeps every build step's port on the bridge "isolated", so steps can reach
+// the gateway but not each other, even where bridged traffic bypasses iptables (no
+// br_netfilter). BuildKit adds a port per step; they are checked every second.
+func IsolatePorts(stop <-chan struct{}, onError func(error)) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	reported := false
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		if err := isolatePorts("/sys/class/net/" + Bridge + "/brif"); err != nil && !reported {
+			reported = true
+			onError(err)
+		}
+	}
+}
+
+func isolatePorts(dir string) error {
+	ports, err := os.ReadDir(dir)
+	if err != nil {
+		return nil // no bridge (yet, or in Host mode)
+	}
+	var firstErr error
+	for _, p := range ports {
+		f := filepath.Join(dir, p.Name(), "isolated")
+		b, err := os.ReadFile(f)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue // the port went away, or the kernel predates port isolation (4.18)
+			}
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+		if strings.TrimSpace(string(b)) == "1" {
+			continue
+		}
+		if err := os.WriteFile(f, []byte("1"), 0); err != nil && !os.IsNotExist(err) {
+			firstErr = cmp.Or(firstErr, err)
+		}
+	}
+	return firstErr
 }

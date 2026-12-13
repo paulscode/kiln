@@ -116,6 +116,15 @@ Kiln answers with a gRPC status and a message starting `kiln:`; buildx prints bo
 | connection timeout or refused to `tcp://…:8372` | Wrong address, server off, or a `.local` name. | Check the endpoint is an IP (buildx cannot resolve `.local`) and the server is up. |
 | `existing instance for "…" but has mismatched driver` | Someone tried to add a Kiln node to a non-`remote` builder. | Use the Kiln builder, or a new builder name. |
 
+Two failures carry no `kiln:` message:
+
+- **`error reading from server: EOF` or a reset connection** as a build starts: Kiln closed the
+  connection, either because the node was paused or held while this connection was already open
+  (retry, and expect the refusal above), or because the request named a build or session that
+  belongs to another workstation. The owner's dashboard shows the reason under **Activity**.
+- **`ping: permission denied` (or "operation not permitted")** in a `RUN` step: build steps have
+  no raw sockets on a Kiln node. Do not ping from a build; use `curl` or `nc` to test reachability.
+
 A build can also fail part-way with a message from Kiln's memory guard (a step killed because
 another service claimed the memory), or be canceled from the dashboard. Retrying later is right
 in both cases.
@@ -125,6 +134,8 @@ in both cases.
 - The node is a shared machine. Do not prune its cache, change its settings, or cancel other
   people's builds; those are the owner's controls, in the dashboard.
 - Canceling a build from your side (Ctrl-C on `docker buildx build`) is fine and frees the node.
+- Everyone enrolled on a node shares its engine and cache, and can see each other's builds and
+  build arguments. Pass credentials with `--secret`, never as build arguments or `-e`.
 - Large builds (CUDA, Rust, C++) are what Kiln is for, but the first one is cold; say so if you
   are timing anything.
 

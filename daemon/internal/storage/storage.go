@@ -441,21 +441,16 @@ func (m *Manager) guard() {
 		m.act.Error("guard.disk", fmt.Sprintf("Disk guard: only %s free (threshold %s). New builds are refused and the cache is being pruned.",
 			FormatBytes(disk.FreeBytes), FormatBytes(s.MinFreeBytes)))
 		_ = m.eng.Pause(model.PauseDisk, false)
+		if disk.FreeBytes < s.MinFreeBytes/4 {
+			// Already critical: whatever is writing is not going to wait for the next look.
+			m.hardStopBuilds(disk.FreeBytes)
+		}
 		_, _ = m.Prune(model.PruneRequest{Scope: model.PruneAll}, "disk-guard")
 	case tripped && disk.FreeBytes > s.MinFreeBytes+s.MinFreeBytes/5:
 		m.release()
 	case tripped && disk.FreeBytes < s.MinFreeBytes/4:
 		// Still falling: running builds are what is writing.
-		m.mu.Lock()
-		recent := time.Since(m.hardStop) < time.Minute
-		if !recent {
-			m.hardStop = time.Now()
-		}
-		m.mu.Unlock()
-		if !recent && m.ActiveBuilds != nil && m.ActiveBuilds() > 0 {
-			m.act.Error("guard.disk", fmt.Sprintf("Disk guard: %s free and still falling. Running builds were stopped to protect the server.", FormatBytes(disk.FreeBytes)))
-			m.gov.KillBuilds()
-		}
+		m.hardStopBuilds(disk.FreeBytes)
 		// Keep the gate shut and keep making room, as below.
 		if !m.eng.Held(model.PauseDisk) {
 			_ = m.eng.Pause(model.PauseDisk, false)
@@ -468,6 +463,20 @@ func (m *Manager) guard() {
 		}
 		// Keep trying to make room while held.
 		_, _ = m.Prune(model.PruneRequest{Scope: model.PruneAll}, "disk-guard")
+	}
+}
+
+// hardStopBuilds kills every running build container, at most once a minute.
+func (m *Manager) hardStopBuilds(free int64) {
+	m.mu.Lock()
+	recent := time.Since(m.hardStop) < time.Minute
+	if !recent {
+		m.hardStop = time.Now()
+	}
+	m.mu.Unlock()
+	if !recent && m.ActiveBuilds != nil && m.ActiveBuilds() > 0 {
+		m.act.Error("guard.disk", fmt.Sprintf("Disk guard: %s free and still falling. Running builds were stopped to protect the server.", FormatBytes(free)))
+		m.gov.KillBuilds()
 	}
 }
 
@@ -486,7 +495,7 @@ func (m *Manager) Attach(ctx context.Context, _ controlapi.ControlClient) {
 
 // Run drives measurement, garbage collection and the disk guard until stop is closed.
 func (m *Manager) Run(stop <-chan struct{}) {
-	guardTick := time.NewTicker(10 * time.Second)
+	guardTick := time.NewTicker(5 * time.Second)
 	measureTick := time.NewTicker(5 * time.Minute)
 	gcTick := time.NewTicker(30 * time.Minute)
 	defer guardTick.Stop()

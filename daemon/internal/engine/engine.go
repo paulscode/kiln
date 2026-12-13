@@ -366,11 +366,40 @@ func parseLogLine(raw string) model.EngineLogLine {
 	return line
 }
 
+// maxLogLine is how much of one buildkitd log line is kept. Longer lines (a build can make
+// buildkitd log its whole command) are cut, never allowed to stop the reader.
+const maxLogLine = 64 << 10
+
+// readLine returns the next line from br, cut to maxLogLine. It reads all of an over-long
+// line so the next call starts at the next line.
+func readLine(br *bufio.Reader) (string, error) {
+	var b []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(b) < maxLogLine {
+			b = append(b, frag[:min(len(frag), maxLogLine-len(b))]...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil && len(b) == 0 {
+			return "", err
+		}
+		return strings.TrimRight(string(b), "\r\n"), nil
+	}
+}
+
+// pump reads buildkitd's output for as long as it runs. It must never stop reading early:
+// a pipe nobody drains blocks every buildkitd goroutine that logs, and builds hang.
 func (e *Engine) pump(r io.Reader) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	for sc.Scan() {
-		line := parseLogLine(sc.Text())
+	defer func() { _, _ = io.Copy(io.Discard, r) }()
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		text, err := readLine(br)
+		if err != nil {
+			return
+		}
+		line := parseLogLine(text)
 		// These three are noise on every start: Kiln neither uses CDI nor runs containerd.
 		if strings.Contains(line.Message, "CDI setup error") || strings.Contains(line.Message, "skipping containerd worker") ||
 			strings.Contains(line.Message, "only the default worker can be used") {

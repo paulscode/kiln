@@ -42,6 +42,7 @@ Options for run:
       --secret <id=file>   file exposed to the command at /run/secrets/<id>, never stored (repeatable)
       --ssh                forward your SSH agent to the command
       --fresh              run even if nothing changed since the last identical run
+                           (cache directories from -c start empty for that run too)
       --setup <command>    command run before yours and cached separately, e.g. "apt-get update && apt-get install -y cmake"
   -q, --quiet              only print the command's own output (and errors)
 
@@ -111,6 +112,33 @@ cmd_doctor() {
   fi
 }
 
+# copy_outputs brings back what the command produced, treating it as untrusted: the command
+# ran on another machine and controls everything it left in /kiln-out.
+#   - nothing is written through a symlink: the destination and everything under it must be
+#     free of them, and symlinks in the output are dropped, not recreated;
+#   - only the declared -o paths are copied, without setuid/setgid bits or ownership.
+copy_outputs() {
+  [ ! -L "$DEST" ] || die "$DEST is a symlink; outputs are never written through one"
+  mkdir -p "$DEST"
+  if [ -n "$(find "$DEST" -type l -print 2>/dev/null | head -n 1)" ]; then
+    die "$DEST contains symlinks; outputs are never written through one. Remove them, or use -d for another directory"
+  fi
+  links=$(find "$TMP/out" -type l -print 2>/dev/null | wc -l | tr -d ' ')
+  if [ "$links" != 0 ]; then
+    find "$TMP/out" -type l -exec rm -f {} +
+    say "ignored $links symlink(s) in the outputs"
+  fi
+  chmod -R u-s,g-s "$TMP/out" 2>/dev/null || true
+  printf '%s' "$OUTS" > "$TMP/outs.copy"
+  while IFS= read -r o; do
+    [ -n "$o" ] || continue
+    [ -e "$TMP/out/$o" ] || continue
+    mkdir -p "$DEST/$(dirname -- "$o")"
+    # -P: never follow a symlink (none are left); -R without -p: no ownership or special bits.
+    cp -R -P -- "$TMP/out/$o" "$DEST/$(dirname -- "$o")/"
+  done < "$TMP/outs.copy"
+}
+
 cmd_run() {
   IMAGE="${KILN_IMAGE:-debian:trixie}"
   PLATFORM=""
@@ -167,6 +195,13 @@ cmd_run() {
   trap 'rm -rf "$TMP"' EXIT
   trap 'exit 130' INT TERM
 
+  # A short key for this project: its git remote if it has one, otherwise its path.
+  origin=$(git config --get remote.origin.url 2>/dev/null || pwd)
+  if command -v sha256sum >/dev/null 2>&1; then
+    PROJECT_KEY=$(printf '%s' "$origin" | sha256sum | cut -c1-12)
+  else
+    PROJECT_KEY=$(printf '%s' "$origin" | shasum -a 256 | cut -c1-12)
+  fi
   MOUNTS=""
   n=0
   printf '%s' "$CACHES" | while IFS= read -r c; do
@@ -174,7 +209,9 @@ cmd_run() {
     case "$c" in /*) ;; *) die "--cache needs an absolute path inside the image: $c" ;; esac
     nocomma --cache "$c"
     case "$c" in *[[:space:]\"]*) die "--cache paths cannot contain spaces or quotes: $c" ;; esac
-    printf ' --mount=type=cache,target=%s' "$c"
+    # Scoped to this project, so another project's cache of the same path is not reused.
+    # Not a security boundary: anyone enrolled on the node can name the same id.
+    printf ' --mount=type=cache,id=kiln-%s%s,target=%s' "$PROJECT_KEY" "$(printf '%s' "$c" | tr '/' '-')" "$c"
   done > "$TMP/mounts"
   MOUNTS=$(cat "$TMP/mounts")
   set --
@@ -262,11 +299,13 @@ cmd_run() {
   fi
 
   code=1
-  [ ! -f "$TMP/out/.exit" ] || code=$(cat "$TMP/out/.exit")
+  if [ -f "$TMP/out/.exit" ] && [ ! -L "$TMP/out/.exit" ]; then
+    code=$(head -c 8 "$TMP/out/.exit" | tr -cd '0-9')
+    [ -n "$code" ] || code=1
+  fi
   rm -f "$TMP/out/.exit"
   if [ -n "$OUTS" ] && [ -n "$(ls -A "$TMP/out" 2>/dev/null)" ]; then
-    mkdir -p "$DEST"
-    cp -a "$TMP/out/." "$DEST/"
+    copy_outputs
     [ "$QUIET" = 1 ] || say "outputs copied to $DEST/"
   fi
   [ "$QUIET" = 1 ] || say "command exited with status $code"
