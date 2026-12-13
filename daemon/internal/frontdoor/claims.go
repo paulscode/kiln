@@ -14,10 +14,11 @@ import (
 // another's in advance. A claim outlives its connection by claimGrace, which covers the
 // time BuildKit takes to tear the build or session down.
 type claims struct {
-	mu    sync.Mutex
-	ids   map[string]*claim
-	byCon map[uint64]int
-	now   func() time.Time
+	mu       sync.Mutex
+	ids      map[string]*claim
+	byCon    map[uint64]int // live claims per open connection
+	byClient map[string]int // all claims (live or in grace) per client
+	now      func() time.Time
 }
 
 type claim struct {
@@ -27,13 +28,14 @@ type claim struct {
 }
 
 const (
-	claimGrace       = 2 * time.Minute
-	maxClaimsPerConn = 4096
-	maxClaims        = 65536
+	claimGrace         = 2 * time.Minute
+	maxClaimsPerConn   = 4096
+	maxClaimsPerClient = 8192 // so that one client cannot fill the table for everyone
+	maxClaims          = 65536
 )
 
 func newClaims() *claims {
-	return &claims{ids: map[string]*claim{}, byCon: map[uint64]int{}, now: time.Now}
+	return &claims{ids: map[string]*claim{}, byCon: map[uint64]int{}, byClient: map[string]int{}, now: time.Now}
 }
 
 // take claims each id for client on conn, or reports why it cannot. Nothing is claimed
@@ -62,6 +64,12 @@ func (c *claims) take(kind, client string, conn uint64, ids ...string) string {
 		if c.byCon[conn]+fresh > maxClaimsPerConn {
 			return "too many builds on one connection"
 		}
+		if c.byClient[client]+fresh > maxClaimsPerClient {
+			c.sweepLocked(now)
+			if c.byClient[client]+fresh > maxClaimsPerClient {
+				return "too many builds from this client"
+			}
+		}
 		if len(c.ids)+fresh > maxClaims {
 			c.sweepLocked(now)
 			if len(c.ids)+fresh > maxClaims {
@@ -81,8 +89,12 @@ func (c *claims) take(kind, client string, conn uint64, ids ...string) string {
 			c.byCon[conn]++
 			continue
 		}
+		if cl != nil { // expired: replaced
+			c.dropLocked(cl)
+		}
 		c.ids[id] = &claim{client: client, conn: conn}
 		c.byCon[conn]++
+		c.byClient[client]++
 	}
 	return ""
 }
@@ -108,6 +120,15 @@ func (c *claims) sweepLocked(now time.Time) {
 	for id, cl := range c.ids {
 		if !cl.expires.IsZero() && !now.Before(cl.expires) {
 			delete(c.ids, id)
+			c.dropLocked(cl)
 		}
+	}
+}
+
+// dropLocked removes a claim (already in grace, so not counted per connection) from its
+// client's count.
+func (c *claims) dropLocked(cl *claim) {
+	if c.byClient[cl.client]--; c.byClient[cl.client] <= 0 {
+		delete(c.byClient, cl.client)
 	}
 }

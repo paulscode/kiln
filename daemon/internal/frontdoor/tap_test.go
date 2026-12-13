@@ -3,6 +3,7 @@ package frontdoor
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math/rand"
 	"testing"
 	"time"
@@ -309,5 +310,35 @@ func TestTapHoldsNewBuildsWhileTheGateIsClosed(t *testing.T) {
 	c.solve(3, "ref", false, false, 1)
 	if tp.feed(c.buf.Bytes()) || tp.why != closed {
 		t.Fatalf("a Solve went through a closed gate (why %q)", tp.why)
+	}
+}
+
+func TestOneClientCannotFillTheClaimsTable(t *testing.T) {
+	cl := newClaims()
+	n := 0
+	for conn := uint64(1); conn < 100; conn++ {
+		for i := 0; i < maxClaimsPerConn; i++ {
+			if cl.take("build", "greedy", conn, fmt.Sprintf("r%d-%d", conn, i)) != "" {
+				goto full
+			}
+			n++
+		}
+	}
+full:
+	if n != maxClaimsPerClient {
+		t.Fatalf("one client claimed %d ids, want the cap %d", n, maxClaimsPerClient)
+	}
+	if why := cl.take("build", "other", 1000, "theirs"); why != "" {
+		t.Fatalf("another client was locked out: %s", why)
+	}
+	// Once the greedy client's connections close and the grace passes, its count is free again.
+	now := time.Now()
+	cl.now = func() time.Time { return now }
+	for conn := uint64(1); conn < 100; conn++ {
+		cl.release(conn)
+	}
+	now = now.Add(claimGrace + time.Second)
+	if why := cl.take("build", "greedy", 2000, "again"); why != "" {
+		t.Fatalf("expired claims still counted: %s", why)
 	}
 }
