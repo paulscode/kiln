@@ -43,13 +43,15 @@ type tap struct {
 	block    bytes.Buffer
 	endOnHdr bool
 
-	dec       *hpack.Decoder
-	lastOpen  uint32 // highest stream id a HEADERS frame has opened
-	badHeader bool   // the block being decoded has a field grpc-go would refuse
-	path      string
-	buildIDs  []string
-	sessions  []string
-	solves    map[uint32]*bytes.Buffer
+	dec        *hpack.Decoder
+	lastOpen   uint32 // highest stream id a HEADERS frame has opened
+	badHeader  bool   // the block being decoded has a field grpc-go would refuse
+	sawRegular bool   // ...and has had a regular (non-pseudo) field
+	pseudo     map[string]bool
+	path       string
+	buildIDs   []string
+	sessions   []string
+	solves     map[uint32]*bytes.Buffer
 }
 
 // tapPolicy is what the tap asks before letting a request through. Each method returns
@@ -91,13 +93,22 @@ const (
 )
 
 func newTap(pol tapPolicy) *tap {
-	t := &tap{pol: pol, prefaceLeft: len(clientPreface), solves: map[uint32]*bytes.Buffer{}}
+	t := &tap{pol: pol, prefaceLeft: len(clientPreface), solves: map[uint32]*bytes.Buffer{}, pseudo: map[string]bool{}}
 	t.dec = hpack.NewDecoder(4096, func(f hpack.HeaderField) {
 		// Refuse whatever grpc-go's framer would refuse. It answers such a block by resetting
 		// only that stream, so a block the tap read but the server never acted on must not
 		// pass either: the two would no longer agree on what each stream is.
 		if !validField(f) {
 			t.badHeader = true
+		}
+		// The framer's other rules: pseudo-headers come first, each at most once.
+		if strings.HasPrefix(f.Name, ":") {
+			if t.sawRegular || t.pseudo[f.Name] {
+				t.badHeader = true
+			}
+			t.pseudo[f.Name] = true
+		} else {
+			t.sawRegular = true
 		}
 		switch strings.ToLower(f.Name) {
 		case ":path":
@@ -108,8 +119,9 @@ func newTap(pol tapPolicy) *tap {
 			t.sessions = append(t.sessions, f.Value)
 		}
 	})
-	// The client's encoder may have been allowed a larger table by buildkitd; accept that.
-	t.dec.SetAllowedMaxDynamicTableSize(1 << 20)
+	// buildkitd's server keeps HTTP/2's default 4096-byte table and refuses a client that
+	// asks for more; so does the tap.
+	t.dec.SetAllowedMaxDynamicTableSize(4096)
 	t.dec.SetMaxStringLength(64 << 10)
 	return t
 }
@@ -297,7 +309,8 @@ func (t *tap) headerFragment(frag []byte) {
 	}
 	// The whole block must go through the decoder even when we do not care about this
 	// stream: HPACK is stateful across the connection.
-	t.path, t.buildIDs, t.sessions, t.badHeader = "", t.buildIDs[:0], t.sessions[:0], false
+	t.path, t.buildIDs, t.sessions, t.badHeader, t.sawRegular = "", t.buildIDs[:0], t.sessions[:0], false, false
+	clear(t.pseudo)
 	if _, err := t.dec.Write(t.block.Bytes()); err != nil {
 		t.fail("unreadable header block")
 		return

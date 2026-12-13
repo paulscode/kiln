@@ -370,6 +370,17 @@ func TestTapRefusesStreamReuseAndFieldsTheServerWouldReset(t *testing.T) {
 		"control character": func(c *clientStream) {
 			c.headers(1, "/moby.buildkit.v1.Control/Info", false, false, hpack.HeaderField{Name: "x", Value: "a\x00b"})
 		},
+		"duplicate :path": func(c *clientStream) {
+			c.headers(1, solvePath, false, false, hpack.HeaderField{Name: ":path", Value: solvePath}, hpack.HeaderField{Name: buildIDHeader, Value: "poison"})
+		},
+		"pseudo after regular": func(c *clientStream) {
+			c.headers(1, "/moby.buildkit.v1.Control/Info", false, false, hpack.HeaderField{Name: ":authority", Value: "x"})
+		},
+		"oversized table update": func(c *clientStream) {
+			c.enc.SetMaxDynamicTableSizeLimit(8192)
+			c.enc.SetMaxDynamicTableSize(8192)
+			c.headers(1, "/moby.buildkit.v1.Control/Info", false, false, hpack.HeaderField{Name: buildIDHeader, Value: "poison"})
+		},
 		"unknown pseudo": func(c *clientStream) {
 			c.headers(1, "/moby.buildkit.v1.Control/Info", false, false, hpack.HeaderField{Name: ":protocol", Value: "x"})
 		},
