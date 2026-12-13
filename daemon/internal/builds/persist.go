@@ -75,17 +75,80 @@ func (s *Store) loadIndex() {
 			s.builds[d.ID] = b
 			// Saved now, so the next restart does not move its end again.
 			s.saveLocked(b)
+			s.FlushRecords()
 			continue
 		}
 		s.builds[d.ID] = b
 	}
+	// Leftovers from a crash: output whose record is gone, and half-written files.
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".tmp-"):
+			_ = os.Remove(filepath.Join(s.dir, name))
+		case strings.HasSuffix(name, ".log.gz"):
+			id := strings.TrimSuffix(name, ".log.gz")
+			if _, err := os.Stat(filepath.Join(s.dir, id+".json")); err != nil {
+				_ = os.Remove(filepath.Join(s.dir, name))
+			}
+		}
+	}
 }
 
 // saveLocked writes a build's record. Call with the lock held.
+// saveLocked queues a build's record for writing. Call with the lock held: the record is
+// encoded now, and written to disk by the writer goroutine, so no fsync happens under the
+// lock (the build port's byte stream waits on it to attribute builds).
 func (s *Store) saveLocked(b *build) {
 	d := s.detailLocked(b)
 	d.Cancelable = false
-	_ = fsutil.WriteJSON(s.recordPath(d.ID), d, 0o600)
+	data, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return
+	}
+	s.pendingMu.Lock()
+	if s.pending == nil {
+		s.pending = map[string][]byte{}
+	}
+	// Only the newest version of a record matters; a queued older one is replaced.
+	s.pending[d.ID] = append(data, '\n')
+	s.pendingMu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// FlushRecords writes every queued record now.
+func (s *Store) FlushRecords() {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.pendingMu.Lock()
+	batch := s.pending
+	s.pending = nil
+	s.pendingMu.Unlock()
+	for id, data := range batch {
+		// A record deleted while queued stays deleted.
+		s.mu.RLock()
+		_, kept := s.builds[id]
+		s.mu.RUnlock()
+		if kept {
+			_ = fsutil.WriteFileAtomic(s.recordPath(id), data, 0o600)
+		}
+	}
+}
+
+// writeRecords is the writer goroutine; it stops, after a last flush, when stop closes.
+func (s *Store) writeRecords(stop <-chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			s.FlushRecords()
+			return
+		case <-s.wake:
+			s.FlushRecords()
+		}
+	}
 }
 
 func (s *Store) writeLogs(id string, logs []model.LogChunk) {
@@ -192,6 +255,7 @@ func (s *Store) Maintain() {
 
 // Run does periodic maintenance until stop is closed.
 func (s *Store) Run(stop <-chan struct{}) {
+	go s.writeRecords(stop)
 	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
 	s.Maintain()

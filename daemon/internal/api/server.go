@@ -365,19 +365,16 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
-	if s.Engine.PauseReason() == model.PauseMemory {
-		writeError(w, http.StatusConflict, "conflict", "Other services are using the memory builds need. New builds start on their own once it is free; to let builds run anyway, set a fixed memory limit in Settings.")
-		return
-	}
-	if s.Engine.PauseReason() == model.PauseDisk || s.Storage.GuardTripped() {
-		// Lift the owner's pause, but the disk guard's hold stays.
-		s.Engine.Resume(model.PauseManual)
-		_ = s.Engine.Pause(model.PauseDisk, false)
-		writeError(w, http.StatusConflict, "conflict", "The disk guard is holding builds until there is more free space. Prune the cache or lower the guard's threshold.")
-		return
-	}
+	// Lifts the owner's pause only: a guard's hold stays until its own condition clears.
 	s.Engine.Resume(model.PauseManual)
-	writeJSON(w, http.StatusOK, s.Engine.Status())
+	switch {
+	case s.Engine.Held(model.PauseDisk):
+		writeError(w, http.StatusConflict, "conflict", "The disk guard is holding builds until there is more free space. Prune the cache or lower the guard's threshold.")
+	case s.Engine.Held(model.PauseMemory):
+		writeError(w, http.StatusConflict, "conflict", "Other services are using the memory builds need. New builds start on their own once it is free; to let builds run anyway, set a fixed memory limit in Settings.")
+	default:
+		writeJSON(w, http.StatusOK, s.Engine.Status())
+	}
 }
 
 func (s *Server) restart(w http.ResponseWriter, r *http.Request) {

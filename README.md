@@ -16,6 +16,10 @@ Nothing in your projects changes. `docker buildx build --platform linux/arm64 �
 `start-cli s9pk pack` work exactly as before; buildx sends each platform to the node that runs it
 natively.
 
+**Building a project on Kiln?** [docs/building-with-kiln.md](docs/building-with-kiln.md) covers
+pointing builds, Makefiles and `start-cli` at a Kiln node, checking they ran natively, and what
+each refusal means. It is written so a coding agent given this repository can follow it.
+
 ![Kiln's dashboard](docs/screenshots/overview.png)
 
 ## What you get
@@ -26,9 +30,11 @@ natively.
 - **A dashboard** with running builds and their live output, build history per project, cache and
   disk usage, connected workstations, and an activity log.
 - **Limits that protect the rest of the server.** Cap the CPU and memory builds may use (changes
-  apply to running builds), pause and resume builds, or freeze running steps in place. A memory
-  guard keeps the last few gigabytes for the server's other services, and a disk guard stops
-  builds before the shared disk fills up.
+  apply to running builds), pause and resume builds, or freeze running steps in place. Builds
+  take turns with the server's other heavy work (a language model, say): nothing is set aside
+  while either is idle, builds give way the moment something else needs the memory, and while it
+  is taken new builds wait with a clear "busy" message. A disk guard stops builds before the
+  shared disk fills up.
 - **Isolation.** Build steps get a private network that can reach the internet but not your LAN,
   the server's other services, or Kiln itself. They never see StartOS data or other services'
   volumes.
@@ -46,7 +52,7 @@ builder.
 | --- | --- |
 | x86_64 | Tested on StartOS 0.4.3 |
 | aarch64 | Tested on StartOS 0.4.3 (NVIDIA GB10) |
-| riscv64 | **Untested.** The image is built and its binaries are checked under emulation, but no riscv64 server has run Kiln yet. If you have one, please try it and [open an issue](https://github.com/paulscode/kiln/issues) with what you find, working or not. |
+| riscv64 | **Untested.** The image is built, and its binaries were started once under QEMU, but no riscv64 server has run Kiln yet. If you have one, please try it and [open an issue](https://github.com/paulscode/kiln/issues) with what you find, working or not. |
 
 A Kiln node builds only for its own architecture. It never falls back to emulation: a build for a
 platform the node cannot run natively is refused.
@@ -92,6 +98,23 @@ It is a thin wrapper over `docker buildx build`: the command runs as a build ste
 BuildKit's caching, live output and Ctrl-C cancellation, and shows up in the dashboard like any
 other build. `kiln run --help` lists every option.
 
+## Troubleshooting
+
+- **The enrollment command cannot connect.** Use an IP address, not the `.local` name, and check
+  the Build Port interface in StartOS has a LAN address enabled.
+- **`exec format error` during a build.** The builder has no node for that architecture; Kiln
+  nodes never emulate. Add a node for it (or the workstation's own `local` node).
+- **"this build node is busy".** Other services on the server are using the memory; builds are
+  accepted again on their own once it is free. To let builds run anyway, set a fixed memory cap
+  in **Settings**.
+- **"paused: its disk is nearly full".** Free space on the server, or prune Kiln's cache from
+  **Storage**.
+- **A certificate is not accepted.** Renew it from **Clients** in the dashboard (or add the
+  workstation again if it was revoked).
+- **Builds are slow the first time.** A node's cache starts empty; later builds reuse it.
+
+[docs/building-with-kiln.md](docs/building-with-kiln.md) lists every refusal message.
+
 ## Security
 
 A build is code execution on the Kiln server. Treat every client certificate like SSH access to a
@@ -126,7 +149,7 @@ records, and serves the dashboard and its API. See [docs/architecture.md](docs/a
 
 Requirements: Docker with a buildx builder that can export OCI images (the `docker-container` or
 `remote` driver; the plain `docker` driver cannot), Node 24, Go 1.26.8 or newer, `jq`, and
-[`start-cli`](https://docs.start9.com/packaging/environment-setup.html) in a StartOS packaging
+[`start-cli`](https://docs.start9.com/packaging/environment-setup.html) 3.0.0 or newer in a StartOS packaging
 workspace (a `.startos/` directory in a parent folder).
 
 ```sh
@@ -140,9 +163,10 @@ make help                                    # everything else
 Releases go to `builds/<version>/` with a `SHA256SUMS`, which is signed offline
 (`SHA256SUMS.asc` beside it). A signed release is never rebuilt in place.
 
-With a Kiln node of each architecture in the builder, Kiln builds itself natively. The image
-cannot be built *on* a riscv64 machine (the dashboard's toolchain has no riscv64 build); building
-the riscv64 image from x86_64 or aarch64 works.
+With an x86_64 and an aarch64 Kiln node in the builder, Kiln builds those two images of itself
+natively. Leave riscv64 nodes out of the builder you release with: the image cannot be built *on*
+riscv64 (the dashboard's toolchain has no riscv64 build), so the riscv64 image has to come from
+an x86_64 or aarch64 machine, under emulation.
 
 The dashboard can be developed without a server: `npm --prefix web run dev` serves it against a
 built-in mock (password `kiln`). [UPDATING.md](UPDATING.md) covers bumping BuildKit and the base
@@ -150,5 +174,7 @@ images; [AGENTS.md](AGENTS.md) lists the things that are easy to break.
 
 ## License
 
-[MIT](LICENSE) © 2026 Paul Lamb. Kiln bundles [BuildKit](https://github.com/moby/buildkit)
-(Apache-2.0).
+[MIT](LICENSE) © 2026 Paul Lamb. The service image also contains
+[BuildKit](https://github.com/moby/buildkit), [runc](https://github.com/opencontainers/runc) and
+the [CNI plugins](https://github.com/containernetworking/plugins) (Apache-2.0), and Alpine Linux
+packages under their own licenses (git and iptables are GPL-2.0).

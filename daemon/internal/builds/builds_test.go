@@ -242,6 +242,7 @@ func TestBuildIsFollowedFromStartToFinish(t *testing.T) {
 	// Everything survives a restart of the daemon.
 	r.cancel()
 	<-r.done
+	r.store.FlushRecords() // as kilnd does at shutdown
 	again := Open(filepath.Join(r.dir, "history"), r.hub, activity.Open(filepath.Join(r.dir, "a2.json"), r.hub), r.store.settings, r.clients, "linux/arm64")
 	d2, ok := again.Get("b1")
 	if !ok || d2.Status != model.BuildSucceeded || len(d2.StepList) != 3 || d2.Project != "photo-vault" {
@@ -373,6 +374,7 @@ func TestDeletedAndExpiredBuildsAreNotReimported(t *testing.T) {
 	// build older than the retention window must not come in at all.
 	r.cancel()
 	<-r.done
+	r.store.FlushRecords() // as kilnd does at shutdown
 	r2 := newRig(t, dir)
 	r2.ctl.history <- done("gone", time.Now().Add(-time.Hour))
 	r2.ctl.history <- done("ancient", time.Now().AddDate(0, 0, -400))

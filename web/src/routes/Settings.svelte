@@ -294,7 +294,7 @@
             </div>
             <div>
               <label class="label" for="h-l">Output kept per build</label>
-              <div class="inline" style="margin-top:0"><input id="h-l" class="input num" type="number" min="1" max="1024" bind:value={gib.logMiB} /> <span>MiB</span></div>
+              <div class="inline" style="margin-top:0"><input id="h-l" class="input num" type="number" min="1" max="256" bind:value={gib.logMiB} /> <span>MiB</span></div>
             </div>
           </div>
           <p class="foot">Whichever limit is reached first removes the oldest records. Output beyond the per-build size is cut and marked as cut.</p>

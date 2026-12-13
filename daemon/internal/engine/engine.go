@@ -63,11 +63,13 @@ type Engine struct {
 
 	Counters Counters
 
-	mu          sync.Mutex
-	state       string
-	message     string
-	since       time.Time
-	pauseReason string // "", manual, disk
+	mu      sync.Mutex
+	state   string
+	message string
+	since   time.Time
+	// holds are the reasons builds are held right now (manual, disk, memory). Each guard
+	// lifts only its own, so lifting one never opens the gate under another.
+	holds       map[string]bool
 	snapshotter string
 	netMode     string // effective
 	netFallback string
@@ -88,9 +90,10 @@ func New(cfg config.Config, st *settings.Store, gov *governor.Governor, hub *eve
 		state:   model.EngineStarting,
 		since:   time.Now().UTC(),
 		restart: make(chan struct{}, 1),
+		holds:   map[string]bool{},
 	}
 	if s := st.State(); s.Paused {
-		e.pauseReason = model.PauseManual
+		e.holds[model.PauseManual] = true
 	}
 	return e
 }
@@ -145,15 +148,15 @@ func (e *Engine) Status() model.EngineStatus {
 		State:                 e.state,
 		Message:               e.message,
 		Since:                 e.since,
-		PauseReason:           e.pauseReason,
-		GateClosed:            e.pauseReason != "" || e.state != model.EngineRunning,
+		PauseReason:           e.reasonLocked(),
+		GateClosed:            len(e.holds) > 0 || e.state != model.EngineRunning,
 		Snapshotter:           e.snapshotter,
 		NetworkMode:           e.netMode,
 		NetworkFallbackReason: e.netFallback,
 	}
-	if e.state == model.EngineRunning && e.pauseReason != "" {
+	if e.state == model.EngineRunning && len(e.holds) > 0 {
 		st.State = model.EnginePaused
-		switch e.pauseReason {
+		switch e.reasonLocked() {
 		case model.PauseDisk:
 			st.Message = "Free disk space is below the disk guard's threshold"
 		case model.PauseMemory:
@@ -186,11 +189,11 @@ func (e *Engine) Gate() (open bool, code codes.Code, reason string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch {
-	case e.pauseReason == model.PauseDisk:
+	case e.reasonLocked() == model.PauseDisk:
 		return false, codes.FailedPrecondition, "kiln: this build node is paused: its disk is nearly full"
-	case e.pauseReason == model.PauseMemory:
+	case e.reasonLocked() == model.PauseMemory:
 		return false, codes.FailedPrecondition, "kiln: this build node is busy: other services on it are using the memory builds need. Try again later"
-	case e.pauseReason != "":
+	case len(e.holds) > 0:
 		return false, codes.FailedPrecondition, "kiln: this build node is paused by its owner"
 	case e.state != model.EngineRunning:
 		return false, codes.Unavailable, "kiln: the build engine is " + e.state + ", try again shortly"
@@ -202,16 +205,14 @@ func (e *Engine) Gate() (open bool, code codes.Code, reason string) {
 func (e *Engine) Pause(reason string, freeze bool) error {
 	if freeze {
 		if err := e.gov.Freeze(true); err != nil {
+			// Do not leave some builds frozen with no pause to lift them.
+			_ = e.gov.Freeze(false)
 			return err
 		}
 	}
 	e.mu.Lock()
-	already := e.pauseReason != ""
-	// The owner's pause outranks the guards', and the disk guard's outranks the memory
-	// guard's: lifting a lesser hold must never undo a greater one.
-	if pauseRank(reason) > pauseRank(e.pauseReason) {
-		e.pauseReason = reason
-	}
+	already := e.holds[reason]
+	e.holds[reason] = true
 	e.mu.Unlock()
 	if reason == model.PauseManual {
 		_ = e.settings.SetPaused(true, freeze)
@@ -233,22 +234,27 @@ func (e *Engine) Pause(reason string, freeze bool) error {
 	return nil
 }
 
-// Resume reopens the gate if it was closed for reason, and thaws frozen builds.
+// Resume lifts one hold. Builds run again only once no hold is left.
 func (e *Engine) Resume(reason string) {
 	e.mu.Lock()
-	if e.pauseReason == "" || (reason != model.PauseManual && e.pauseReason != reason) {
-		e.mu.Unlock()
-		return
-	}
-	e.pauseReason = ""
+	had := e.holds[reason]
+	delete(e.holds, reason)
+	open := len(e.holds) == 0
 	e.mu.Unlock()
-	_ = e.gov.Freeze(false)
 	if reason == model.PauseManual {
+		// Only the owner's pause freezes builds, so lifting it always thaws them.
+		_ = e.gov.Freeze(false)
 		_ = e.settings.SetPaused(false, false)
 	}
-	if reason == model.PauseMemory {
+	if !had {
+		return
+	}
+	switch {
+	case !open:
+		e.act.Info("engine.resumed", "One hold on builds was lifted; another still applies")
+	case reason == model.PauseMemory:
 		e.act.Info("engine.resumed", "Memory is free again: new builds are accepted")
-	} else {
+	default:
 		e.act.Info("engine.resumed", "Builds resumed")
 	}
 	e.Publish()
@@ -266,11 +272,29 @@ func pauseRank(reason string) int {
 	return 0
 }
 
+// reasonLocked is the weightiest hold, the one the dashboard shows. Call with the lock held.
+func (e *Engine) reasonLocked() string {
+	best := ""
+	for r := range e.holds {
+		if pauseRank(r) > pauseRank(best) {
+			best = r
+		}
+	}
+	return best
+}
+
+// Held reports whether a particular hold is in place.
+func (e *Engine) Held(reason string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.holds[reason]
+}
+
 // PauseReason returns why the node is paused, or "".
 func (e *Engine) PauseReason() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.pauseReason
+	return e.reasonLocked()
 }
 
 // Restart asks the supervisor to restart buildkitd. Running builds are canceled.

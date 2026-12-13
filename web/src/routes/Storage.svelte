@@ -37,7 +37,7 @@
       failure = null
       // The server knows whether a prune is running; a stream that dropped may not have said.
       if (st.activePrune) app.prune = st.activePrune
-      else if (app.prune?.state === 'running') app.prune = st.lastPrune ?? null
+      else if (!app.prune || app.prune.state === 'running') app.prune = st.lastPrune ?? null
       if (!policy || !dirty) resetPolicy()
     } catch (e) {
       failure = message(e)
@@ -159,7 +159,10 @@
     if (!policy) return
     saving = true
     try {
-      const r = await api.put<UpdateSettingsResponse>('/settings', { gc: policy, diskGuard: { enabled: guardOn, minFreeBytes: guardGb * GB } })
+      // The guard is sent only if it was edited: its stored bytes need not be whole gigabytes.
+      const guardChanged = !st || guardOn !== st.guard.enabled || guardGb !== Math.round(st.guard.minFreeBytes / GB)
+      const body = guardChanged ? { gc: policy, diskGuard: { enabled: guardOn, minFreeBytes: guardGb * GB } } : { gc: policy }
+      const r = await api.put<UpdateSettingsResponse>('/settings', body)
       app.settings = r.settings
       needsRestart = r.restartRequired
       toasts.success('Cleanup policy saved', r.restartRequired ? 'It applies after the engine restarts.' : undefined)

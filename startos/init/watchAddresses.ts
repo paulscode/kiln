@@ -57,9 +57,9 @@ export const watchAddresses = sdk.setupOnInit(async (effects) => {
       const addresses = reachable
         .flatMap((h): BuildAddress[] => {
           if (h.port === null) return []
-          // `nonLocal` drops the bridge's IP addresses but not the name that
-          // lives only there (`startos.internal`), which other services on
-          // this server use and no workstation can resolve.
+          // Belt and braces: anything published only on the container bridge
+          // (`startos.internal`) is for other services on this server, and no
+          // workstation can reach it.
           if (
             'gateways' in h.metadata &&
             h.metadata.gateways.length > 0 &&

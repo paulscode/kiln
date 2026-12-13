@@ -32,12 +32,35 @@
   let disposed = false
   /** The next `build` event starts a fresh replay: drop what an earlier connection showed. */
   let replay = true
+  /** Whether this connection replayed any steps or output (a finished build's stream does not). */
+  let replayed = false
+
+  /** The daemon's order: by start time, steps not yet started last in the order first seen. */
+  function byStart(a: BuildStep, b: BuildStep): number {
+    const sa = a.startedAt ? Date.parse(a.startedAt) : null
+    const sb = b.startedAt ? Date.parse(b.startedAt) : null
+    if (sa !== null && sb !== null && sa !== sb) return sa - sb
+    if ((sa === null) !== (sb === null)) return sa !== null ? -1 : 1
+    return a.index - b.index
+  }
 
   function upsert(step: BuildStep) {
     if (!detail) return
     const i = detail.stepList.findIndex((s) => s.id === step.id)
+    const started = i >= 0 && detail.stepList[i]!.startedAt !== step.startedAt
     if (i >= 0) detail.stepList[i] = step
     else detail.stepList.push(step)
+    if (i < 0 || started) detail.stepList.sort(byStart)
+  }
+
+  /** Cancel is offered only while a connection to cancel is known; that changes with attribution. */
+  async function refreshCancelable() {
+    try {
+      const d = await api.get<BuildDetail>(`/builds/${id}`)
+      if (!disposed && detail) detail = { ...detail, cancelable: d.cancelable }
+    } catch {
+      // Keep what we have.
+    }
   }
 
   function selectFailed() {
@@ -52,13 +75,21 @@
         // Each connection replays the steps and output so far, then follows live, so the
         // view is rebuilt from the stream alone: no gaps and no duplicates after a drop.
         replay = false
+        replayed = false
         store.clear()
         logsReady = true
       }
-      detail = { ...detail, ...(data as BuildSummary) }
-    } else if (name === 'step') upsert(data as BuildStep)
-    else if (name === 'log') store.live(data as LogChunk)
-    else if (name === 'end') void finish()
+      const b = data as BuildSummary
+      const attributed = b.clientId !== detail.clientId
+      detail = { ...detail, ...b }
+      if (attributed && b.status === 'running') void refreshCancelable()
+    } else if (name === 'step') {
+      replayed = true
+      upsert(data as BuildStep)
+    } else if (name === 'log') {
+      replayed = true
+      store.live(data as LogChunk)
+    } else if (name === 'end') void finish()
   }
 
   async function finish() {
@@ -69,6 +100,15 @@
       if (disposed) return
       detail = d
       truncated = d.logTruncated ?? false
+      if (!replayed) {
+        // The build ended while no stream was connected: a finished build's stream carries no
+        // output, so read the stored log instead.
+        const logs = await api.get<BuildLogs>(`/builds/${id}/logs`)
+        if (disposed) return
+        store.clear()
+        store.load(logs.chunks)
+        truncated = logs.truncated
+      }
       selectFailed()
     } catch {
       // Keep what we have.

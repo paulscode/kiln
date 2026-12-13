@@ -63,10 +63,15 @@ shquote() {
 
 # dfquote prints its argument as a JSON string for Dockerfile exec forms. Newlines and tabs
 # become escapes; any other control character is refused, since it could end the instruction.
+# Call it as `q=$(dfquote "$x") || exit 2`: a refusal inside a command substitution would not
+# stop the script by itself.
 dfquote() {
   case "$1" in *[$(printf '\001-\010\013-\037\177')]*) die "control characters are not allowed in: $1" ;; esac
+  tab=$(printf '\t')
   printf '"'
-  printf '%s' "$1" | awk 'BEGIN { ORS = "" } { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'
+  # sed escapes (awk's handling of backslashes in replacements is not portable); awk only
+  # joins the lines with a literal \n.
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'"; s/$tab/\\\\t/g" | awk 'NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
   printf '"'
 }
 
@@ -203,25 +208,34 @@ cmd_run() {
     set -- "$@" --build-arg "KILN_ENV_$n=$v"
   done < "$TMP/envs"
 
+  # Everything quoted up front, outside the Dockerfile block, so a refused value stops here.
+  if [ -n "$SETUP" ]; then
+    setup_q=$(dfquote "$SETUP") || exit 2
+  fi
+  run_q=$(dfquote "mkdir -p /kiln-out; ( $CMDLINE); code=\$?; echo \$code > /kiln-out/.exit; exit 0") || exit 2
+  printf '%s' "$OUTS" > "$TMP/outs"
+  : > "$TMP/outlines"
+  while IFS= read -r o; do
+    [ -n "$o" ] || continue
+    case "$o" in /*|*..*) die "--output paths are relative to the working directory, without '..': $o" ;; esac
+    oq=$(shquote "$o")
+    q=$(dfquote "if [ -e $oq ]; then mkdir -p \"/kiln-out/\$(dirname $oq)\" && cp -a $oq \"/kiln-out/\"$oq; fi") || exit 2
+    printf 'RUN ["/bin/sh", "-c", %s]\n' "$q" >> "$TMP/outlines"
+  done < "$TMP/outs"
+
   {
     printf 'FROM %s AS kiln-base\n' "$IMAGE"
     printf 'WORKDIR %s\n' "$WORKDIR"
     if [ -n "$SETUP" ]; then
-      printf 'RUN ["/bin/sh", "-c", %s]\n' "$(dfquote "$SETUP")"
+      printf 'RUN ["/bin/sh", "-c", %s]\n' "$setup_q"
     fi
     printf 'FROM kiln-base AS kiln-run\n'
     cat "$TMP/envlines"
     printf 'COPY . %s\n' "$WORKDIR"
     # The step always "succeeds" so that the exit status and any outputs can be copied back
     # even when the command fails; the real status travels in a file.
-    printf 'RUN%s ["/bin/sh", "-c", %s]\n' "$MOUNTS" \
-      "$(dfquote "mkdir -p /kiln-out; ( $CMDLINE); code=\$?; echo \$code > /kiln-out/.exit; exit 0")"
-    printf '%s' "$OUTS" | while IFS= read -r o; do
-      [ -n "$o" ] || continue
-      case "$o" in /*|*..*) die "--output paths are relative to the working directory, without '..': $o" ;; esac
-      printf 'RUN ["/bin/sh", "-c", %s]\n' \
-        "$(dfquote "if [ -e $(shquote "$o") ]; then mkdir -p \"/kiln-out/\$(dirname $(shquote "$o"))\" && cp -a $(shquote "$o") \"/kiln-out/$o\"; fi")"
-    done
+    printf 'RUN%s ["/bin/sh", "-c", %s]\n' "$MOUNTS" "$run_q"
+    cat "$TMP/outlines"
     printf 'FROM scratch\nCOPY --from=kiln-run /kiln-out/ /\n'
   } > "$TMP/Dockerfile"
 

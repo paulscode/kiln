@@ -37,7 +37,9 @@
       { id: 'act-prune', group: 'Actions', label: 'Free up disk space', icon: 'trash', keywords: 'prune clean cache', run: go('/storage?prune=1') },
     ]
     const e = app.engine
-    if (e?.state === 'paused') out.push({ id: 'act-resume', group: 'Actions', label: 'Resume builds', icon: 'play', run: () => void resumeEngine() })
+    if (e?.state === 'paused' && e.pauseReason === 'disk') out.push({ id: 'act-free', group: 'Actions', label: 'Free up space', icon: 'trash', run: () => router.navigate('/storage?prune=1') })
+    // A memory hold lifts by itself; the daemon refuses to resume it.
+    else if (e?.state === 'paused' && e.pauseReason !== 'memory') out.push({ id: 'act-resume', group: 'Actions', label: 'Resume builds', icon: 'play', run: () => void resumeEngine() })
     else if (e?.state === 'running') out.push({ id: 'act-pause', group: 'Actions', label: 'Pause builds', icon: 'pause', keywords: 'freeze stop hold', run: () => (ui.pause = true) })
     out.push({ id: 'act-restart', group: 'Actions', label: 'Restart the build engine', icon: 'refresh', keywords: 'buildkit', run: () => void restartEngine() })
     out.push({ id: 'act-logout', group: 'Actions', label: 'Sign out', icon: 'logout', run: () => void app.logout() })

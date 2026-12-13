@@ -582,15 +582,17 @@ func (g *Governor) CgroupParent() string {
 	return "kiln/builds"
 }
 
-// Room is the memory builds may use right now under the automatic cap: what is free plus
-// what builds already hold, less the reserve. ok is false unless the cap is automatic.
-func (g *Governor) Room() (room int64, ok bool) {
+// Room is the memory builds may use right now under the automatic cap (what is free plus
+// what builds already hold, less the reserve), and the most it can ever be under the
+// current settings. ok is false unless the cap is automatic.
+func (g *Governor) Room() (room, ceiling int64, ok bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.available || !g.hasMemory || g.limits.MemoryMode != model.MemoryAuto {
-		return 0, false
+		return 0, 0, false
 	}
-	return g.memLimit, g.memLimit > 0
+	total, _ := host.Memory()
+	return g.memLimit, g.memoryCeilingLocked(total), g.memLimit > 0
 }
 
 // Env returns the environment the runc shim needs to find the builds cgroup.

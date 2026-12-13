@@ -57,8 +57,9 @@ Use one of this server's IP addresses when you connect a workstation. Buildx can
 
 Builds share this server with your other services. In the dashboard you can:
 
-- **Pause** — running builds stop where they are and no new ones are accepted until you resume. Nothing is lost; a paused build carries on when you resume.
+- **Pause** — no new builds are accepted until you resume. You can also freeze running builds where they are; nothing is lost, and a frozen build carries on when you resume.
 - **Limit CPU and memory** — set how much of the server builds may use. Changes apply at once, including to builds already running. A build that needs more memory than you allow fails; it never takes memory from another service.
+- **Taking turns with other heavy work** — by default builds may use whatever memory is free, apart from a small safety margin for the system. When another service needs it (a language model loading, say), builds give way, and new builds wait with a "busy" message until the memory is free again; StartOS shows this as **Builds are on hold**. Nothing is set aside while either is idle. To let builds run regardless, set a fixed memory cap in **Settings**.
 
 ### Storage
 

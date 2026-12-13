@@ -1,5 +1,9 @@
 # AGENTS.md
 
+> **Here to *use* Kiln** (build a StartOS package's aarch64 image, or any image, natively on a
+> Kiln node)? Read [docs/building-with-kiln.md](docs/building-with-kiln.md) instead. This file is
+> for changing Kiln itself.
+
 This is a StartOS service-package repository: it builds a `.s9pk` for StartOS 0.4. Unlike most packages it is also its own upstream. The daemon (`daemon/`, Go), the dashboard (`web/`) and the StartOS wrapper (`startos/`) live here together and ship as one image built by `./Dockerfile`.
 
 The packaging guide is at <https://docs.start9.com/packaging>. Keep `README.md` (technical reference) and `instructions.md` (end-user help) in sync with your changes.
@@ -19,7 +23,7 @@ The packaging guide is at <https://docs.start9.com/packaging>. Keep `README.md` 
 - **Do not remove `host.IsolateBinfmt` from the engine's start, and do not ship `buildkit-qemu-*` in the image.** StartOS registers QEMU with the kernel for every container; `kilnd` mounts its own, empty `binfmt_misc` instance before starting BuildKit, and BuildKit is also given the native platform list explicitly. Without both, the node advertises foreign architectures and builds them emulated. `scripts/smoke.sh` checks the result.
 - **Do not set `virtualNetworking`, and do not drop `userspaceFilesystems`.** The build bridge works without the first (it grants only `/dev/net/tun`, which nothing here uses). The second provides `/dev/fuse` for the fuse-overlayfs snapshotter BuildKit falls back to where overlayfs is refused.
 - **Do not change the build port to `secure: { ssl: true }`.** `kilnd` serves its own TLS under one fixed server name; with `ssl: true` StartOS routes on the name the client asks for and refuses that one.
-- **Do not write the version anywhere but `startos/versions/current.ts`**, and keep that line in the exact form `  version: '<upstream>:<revision>',`. `scripts/version.sh` parses it for the Makefile, the Dockerfile and the release folder name.
+- **Do not write the package version anywhere but `startos/versions/current.ts`** (the `kiln` helper's `VERSION` in `cli/kiln` is bumped by hand with it; see UPDATING.md), and keep that line in the exact form `  version: '<upstream>:<revision>',`. `scripts/version.sh` parses it for the Makefile, the Dockerfile and the release folder name.
 - **Do not `COPY` a new path in the Dockerfile without adding it to `.dockerignore`.** That file is an allowlist; a path missing from it is not in the build context.
 - **Do not expect to build Kiln itself on riscv64.** The `web` stage runs on the build machine and Vite's native toolchain has no riscv64 build. The riscv64 image builds fine from x86_64 or aarch64.
 - **Do not rebuild a release that has been signed.** `make test-builds` and `make release-builds` refuse when `builds/<version>/SHA256SUMS.asc` exists, because the signature covers the bytes already there. Bump the version instead.
@@ -27,7 +31,7 @@ The packaging guide is at <https://docs.start9.com/packaging>. Keep `README.md` 
 - **Do not add an explicit `osVersion` to the manifest.** start-sdk 5 stamps the StartOS version it requires (0.4.3); an explicit lower value would offer the package to servers that cannot run it.
 - **Do not renumber `startos/i18n/dictionaries/default.ts`.** Translations are keyed by those indices. A new string takes the next free index and gets an entry in all four languages in `translations.ts`; `${name}` placeholders stay exactly as written.
 - **Do not rename an action without clearing its task.** The install task's key is `kiln:dashboard-password`; a renamed action leaves the old task behind unless a migration calls `sdk.action.clearTask`.
-- **Do not use `start-cli package exec` in scripts.** StartOS 0.4.2.1 does not have it. Use `attach`, and strip the carriage return it writes before the first line of output.
+- **Use `start-cli package attach` in scripts**, and strip the carriage return it writes before the first line of output.
 
 ## Build, test, release
 

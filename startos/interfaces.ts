@@ -41,6 +41,8 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
       addSsl: null,
       preferredExternalPort: buildPort,
       secure: { ssl: false },
+      // gRPC and enrollment are TCP only; left unset, StartOS forwards UDP too.
+      transport: 'tcp',
     },
   )
   const build = sdk.createInterface(effects, {

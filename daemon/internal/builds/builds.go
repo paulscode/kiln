@@ -67,7 +67,13 @@ type completion struct {
 }
 
 type Store struct {
-	mu       sync.RWMutex
+	mu sync.RWMutex
+	// Records waiting to be written by the writer goroutine (see saveLocked).
+	pendingMu sync.Mutex
+	pending   map[string][]byte
+	writeMu   sync.Mutex
+	wake      chan struct{}
+
 	dir      string
 	hub      *events.Hub
 	act      *activity.Log
@@ -99,6 +105,7 @@ func Open(dir string, hub *events.Hub, act *activity.Log, st *settings.Store, cl
 		builds:  map[string]*build{},
 		attrib:  map[string]attribution{},
 		removed: map[string]time.Time{},
+		wake:    make(chan struct{}, 1),
 	}
 	s.loadIndex()
 	return s

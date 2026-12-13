@@ -95,7 +95,11 @@ func (a *auth) reloadPassword() {
 	var store struct {
 		UIPassword string `json:"uiPassword"`
 	}
-	_, _ = fsutil.ReadJSON(a.storeFile, &store)
+	found, err := fsutil.ReadJSON(a.storeFile, &store)
+	if err != nil || (found && store.UIPassword == "") {
+		// Half written or unreadable: keep the password and sessions until it reads cleanly.
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if store.UIPassword == a.password {

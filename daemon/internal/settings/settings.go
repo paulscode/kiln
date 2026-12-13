@@ -262,7 +262,8 @@ func (s *Store) Update(partial []byte) (old, cur model.Settings, err error) {
 		if t.ID == "" {
 			t.ID = randID(8)
 		}
-		if prev, ok := prevTargets[t.ID]; ok {
+		// A stored secret is kept only for the address it was saved for.
+		if prev, ok := prevTargets[t.ID]; ok && strings.TrimSpace(t.URL) == prev.URL {
 			if t.Secret == "" && t.HasSecret {
 				t.Secret = prev.Secret
 			}

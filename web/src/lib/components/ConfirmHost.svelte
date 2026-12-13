@@ -19,8 +19,9 @@
       <input id="confirm-typed" class="input mono" bind:value={typed} autocomplete="off" spellcheck="false" onkeydown={(e) => e.key === 'Enter' && !blocked && confirmState.answer(true)} />
     {/if}
     {#snippet footer()}
-      <button class="btn" onclick={() => confirmState.answer(false)}>{c.cancelLabel ?? 'Cancel'}</button>
-      <button class="btn {c.danger ? 'danger' : 'primary'}" data-autofocus={c.typeToConfirm ? undefined : ''} disabled={blocked} onclick={() => confirmState.answer(true)}>{c.confirmLabel ?? 'Confirm'}</button>
+      <!-- For a destructive action, Enter must not be enough: focus starts on Cancel. -->
+      <button class="btn" data-autofocus={c.danger && !c.typeToConfirm ? '' : undefined} onclick={() => confirmState.answer(false)}>{c.cancelLabel ?? 'Cancel'}</button>
+      <button class="btn {c.danger ? 'danger' : 'primary'}" data-autofocus={c.typeToConfirm || c.danger ? undefined : ''} disabled={blocked} onclick={() => confirmState.answer(true)}>{c.confirmLabel ?? 'Confirm'}</button>
     {/snippet}
   </Dialog>
 {/if}

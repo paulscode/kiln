@@ -132,10 +132,14 @@ func New(dataDir string, gov *governor.Governor, hub *events.Hub, src Sources) *
 	}
 	var sv saved
 	if _, err := fsutil.ReadJSON(s.path, &sv); err == nil {
-		// Only the day-long series is worth carrying across a restart.
-		cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
+		now := time.Now()
+		for _, smp := range sv.Medium {
+			if smp.T >= now.Add(-time.Hour).UnixMilli() {
+				s.medium.add(smp)
+			}
+		}
 		for _, smp := range sv.Coarse {
-			if smp.T >= cutoff {
+			if smp.T >= now.Add(-24*time.Hour).UnixMilli() {
 				s.coarse.add(smp)
 			}
 		}
@@ -207,7 +211,7 @@ func (s *Sampler) Save() { s.save() }
 
 func (s *Sampler) save() {
 	s.mu.RLock()
-	sv := saved{Coarse: append([]model.Sample(nil), s.coarse.buf...)}
+	sv := saved{Medium: append([]model.Sample(nil), s.medium.buf...), Coarse: append([]model.Sample(nil), s.coarse.buf...)}
 	s.mu.RUnlock()
 	_ = fsutil.WriteJSON(s.path, sv, 0o600)
 }

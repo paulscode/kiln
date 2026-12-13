@@ -134,3 +134,19 @@ func TestRemovingATargetDoesNotMoveItsSecretToAnother(t *testing.T) {
 		t.Fatalf("the removed target's token moved to the remaining one: %+v", got)
 	}
 }
+
+func TestASecretDoesNotFollowATargetToANewURL(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir, dir, "n")
+	_, cur, err := s.Update([]byte(`{"notifications":[{"name":"mine","type":"ntfy","url":"https://ntfy.home.example/t","enabled":true,"events":["build.failed"],"token":"private-token"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := cur.Notifications[0].ID
+	if _, _, err := s.Update([]byte(`{"notifications":[{"id":"` + id + `","name":"mine","type":"ntfy","url":"https://ntfy.sh/t","enabled":true,"events":["build.failed"],"hasToken":true}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Get().Notifications[0]; got.Token != "" {
+		t.Fatalf("the token followed the target to a new URL: %+v", got)
+	}
+}

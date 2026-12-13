@@ -456,9 +456,14 @@ func (m *Manager) guard() {
 			m.act.Error("guard.disk", fmt.Sprintf("Disk guard: %s free and still falling. Running builds were stopped to protect the server.", FormatBytes(disk.FreeBytes)))
 			m.gov.KillBuilds()
 		}
+		// Keep the gate shut and keep making room, as below.
+		if !m.eng.Held(model.PauseDisk) {
+			_ = m.eng.Pause(model.PauseDisk, false)
+		}
+		_, _ = m.Prune(model.PruneRequest{Scope: model.PruneAll}, "disk-guard")
 	case tripped:
 		// Hold the gate shut for as long as the guard is tripped, whatever else reopened it.
-		if m.eng.PauseReason() == "" {
+		if !m.eng.Held(model.PauseDisk) {
 			_ = m.eng.Pause(model.PauseDisk, false)
 		}
 		// Keep trying to make room while held.
@@ -495,7 +500,7 @@ func (m *Manager) Run(stop <-chan struct{}) {
 		case <-guardTick.C:
 			m.guard()
 		case <-measureTick.C:
-			_ = m.measure(context.Background())
+			go func() { _ = m.measure(context.Background()) }()
 		case <-gcTick.C:
 			m.GC("gc")
 		case <-gcDue:
@@ -505,9 +510,10 @@ func (m *Manager) Run(stop <-chan struct{}) {
 			if what == "gc" {
 				// Shortly after the last build finishes, not in the middle of a burst of them.
 				gcDue = time.After(20 * time.Second)
-				_ = m.measure(context.Background())
+				go func() { _ = m.measure(context.Background()) }()
 			} else {
-				_ = m.measure(context.Background())
+				// Off the loop: a slow measurement must never delay the disk guard.
+				go func() { _ = m.measure(context.Background()) }()
 			}
 		}
 	}

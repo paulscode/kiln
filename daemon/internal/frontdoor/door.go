@@ -194,12 +194,14 @@ func (d *Door) Serve(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(50 * time.Millisecond)
-				continue
+			if errors.Is(err, net.ErrClosed) {
+				return err
 			}
-			return err
+			// Anything else (out of file descriptors, say) passes: back off and keep serving
+			// rather than take every running build down with the daemon.
+			d.log.Warn("build port: accept failed", "error", err)
+			time.Sleep(250 * time.Millisecond)
+			continue
 		}
 		go d.handle(ctx, raw, cfg)
 	}

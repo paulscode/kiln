@@ -45,7 +45,7 @@ A reference for anyone changing Kiln. The JSON shapes are defined in
 
 ## Runtime contract
 
-Environment (all optional; the StartOS wrapper sets the first five):
+Environment (all optional; the StartOS wrapper sets the first seven):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -53,10 +53,14 @@ Environment (all optional; the StartOS wrapper sets the first five):
 | `KILN_CACHE_DIR` | `/cache` | BuildKit's state (never backed up) |
 | `KILN_UI_ADDR` | `:8371` | dashboard and API, plain HTTP (StartOS terminates TLS) |
 | `KILN_BUILD_ADDR` | `[::]:8372` | build port, Kiln's own TLS |
-| `KILN_NODE_NAME` | hostname | default display name |
 | `KILN_STORE_FILE` | `$KILN_DATA_DIR/store.json` | `{"uiPassword": "…"}`, written by StartOS actions |
 | `KILN_ADDRESSES_FILE` | `$KILN_DATA_DIR/runtime/addresses.json` | written by the wrapper's init |
+| `KILN_NODE_NAME` | hostname | default display name |
 | `KILN_BUILDKIT_SOCKET` | `/run/buildkit/buildkitd.sock` | BuildKit's socket |
+| `KILN_RUN_DIR` | `/run/kiln` | generated `buildkitd.toml`, pid file |
+| `KILN_BUILDKITD` | `buildkitd` | the BuildKit daemon binary |
+| `KILN_RUNC`, `KILN_RUNC_SHIM` | `buildkit-runc`, `/usr/local/bin/kiln-runc` | real runc, and the shim BuildKit runs instead |
+| `KILN_CGROUP_ROOT` | `/sys/fs/cgroup` | where the `kiln/` cgroup tree is made (`KILN_BUILDS_CGROUP` tells the shim its path) |
 | `KILN_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 
 `kilnd` re-reads `store.json` and `addresses.json` when they change, so neither a new password

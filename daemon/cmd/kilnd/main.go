@@ -158,7 +158,9 @@ func serve() error {
 		notifier.Send(notify.Message{Event: "guard", Level: "warn", Title: "Memory guard stopped a build step", Body: msg})
 	}
 	st.OnChange(func(old, cur model.Settings) {
-		gov.SetLimits(cur.Limits)
+		// The current value, not this change's: two saves in quick succession can deliver
+		// their notices out of order.
+		gov.SetLimits(st.Get().Limits)
 		if old.History != cur.History {
 			go bs.Maintain()
 		}
@@ -206,12 +208,18 @@ func serve() error {
 	// instead of starting and being killed part way; when it is free again they are accepted.
 	const memHoldBelow, memReleaseAbove = int64(1) << 30, int64(2) << 30
 	memoryGuard := func() {
-		room, ok := gov.Room()
-		held := eng.PauseReason() == model.PauseMemory
+		room, ceiling, ok := gov.Room()
+		// On a small machine, or under a low "never more than", the fixed thresholds could
+		// be out of reach: scale them so the hold can always be released again.
+		holdBelow, releaseAbove := memHoldBelow, memReleaseAbove
+		if ceiling > 0 && releaseAbove > ceiling*3/4 {
+			holdBelow, releaseAbove = ceiling/3, ceiling*3/4
+		}
+		held := eng.Held(model.PauseMemory)
 		switch {
-		case ok && room < memHoldBelow && eng.PauseReason() == "":
+		case ok && !held && room < holdBelow:
 			_ = eng.Pause(model.PauseMemory, false)
-		case held && (!ok || room >= memReleaseAbove):
+		case held && (!ok || room >= releaseAbove):
 			eng.Resume(model.PauseMemory)
 		}
 	}
@@ -256,6 +264,8 @@ func serve() error {
 		log.Warn("the build engine did not stop in time")
 	}
 	// The periodic savers stop with ctx; write what they hold before the process exits.
+	// Builds the engine's stop interrupted were queued after the writer stopped.
+	bs.FlushRecords()
 	reg.Flush()
 	sampler.Save()
 	srv.Flush()

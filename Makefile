@@ -31,6 +31,8 @@ START_CLI ?= $(shell command -v start-cli-3.0.0 2>/dev/null || echo start-cli)
 # Resolved by the shell, which skips non-executables: make execs the first PATH match.
 NODE ?= $(shell command -v node)
 GO ?= go
+# The public half of the developer key releases are signed with (make verify checks it).
+TRUSTED_KEY := MCowBQYDK2VwAyEAqmnGEsDpAPlm2/mmxkbl6dE/PRN58tWVGYREBr0c//8=
 # The marketplace icon (svg, png, jpg or webp; at most 40 KiB).
 ICON ?= icon.svg
 
@@ -73,11 +75,11 @@ help: ## List the targets
 # StartOS wrapper (startos/ TypeScript SDK tree)
 # ============================================================================
 
-node_modules: package-lock.json
+# Never `npm i`: on a fresh clone package.json can be newer than the lock, and rewriting the
+# lock would mark the release's gitHash "-modified". The touch stops a re-run every time.
+node_modules: package.json package-lock.json
 	npm ci
-
-package-lock.json: package.json
-	npm i
+	@touch node_modules
 
 SDK_DIR := node_modules/@start9labs/start-sdk
 PRETTIER_CONFIG := $(SDK_DIR)/prettier.config.json
@@ -184,14 +186,22 @@ verify: ## Show what the package in builds/<version>/ declares, and check its ch
 	@$(START_CLI) s9pk inspect $(BUILD_DIR)/$(S9PK_NAME) manifest \
 	  | jq '{id, version, osVersion, sdkVersion, gitHash, canMigrateFrom, arches: [.images[].arch] | flatten | unique, volumes, userspaceFilesystems, virtualNetworking, hardwareRequirements}'
 	@cd $(BUILD_DIR) && sha256sum -c SHA256SUMS
-	@arches=$$($(START_CLI) s9pk inspect $(BUILD_DIR)/$(S9PK_NAME) manifest | jq -r '[.images[].arch] | flatten | unique | join(" ")'); \
+	@m=$$($(START_CLI) s9pk inspect $(BUILD_DIR)/$(S9PK_NAME) manifest) || exit 1; \
+	arches=$$(printf '%s\n' "$$m" | jq -r '[.images[].arch] | flatten | unique | join(" ")'); \
 	if [ "$$arches" = "aarch64 riscv64 x86_64" ]; then echo "all three architectures present"; \
-	else echo "WARNING: this package carries only: $$arches (a release carries aarch64 riscv64 x86_64)"; exit 1; fi
+	else echo "FAIL: this package carries only: $$arches (a release carries aarch64 riscv64 x86_64)"; exit 1; fi; \
+	printf '%s\n' "$$m" | jq -e --arg v "$(PKG_VERSION)" '.id == "$(PKG_ID)" and .osVersion == "0.4.3" and ((.version | gsub(":"; ".")) == $$v)' > /dev/null \
+	  || { echo "FAIL: id, version or osVersion is not what this release should carry"; exit 1; }; \
+	printf '%s\n' "$$m" | jq -e '.gitHash | test("-modified$$") | not' > /dev/null \
+	  || echo "WARNING: built from a tree with uncommitted changes"; \
+	python3 -c 'import base64, sys; k = base64.b64decode(sys.argv[2])[-32:]; sys.exit(0 if k in open(sys.argv[1], "rb").read(4096) else 1)' \
+	  $(BUILD_DIR)/$(S9PK_NAME) "$(TRUSTED_KEY)" || { echo "FAIL: not signed with the trusted developer key"; exit 1; }; \
+	echo "osVersion 0.4.3, version $(PKG_VERSION), signed with the trusted developer key"
 
 # Sideload the build onto a server: make install HOST=https://server.local
 # On a server you can SSH into, scripts/dev-install.sh does the same without a login.
 install: ## Sideload builds/<version>/ onto a server: make install HOST=https://server.local
-	$(START_CLI) $(if $(HOST),-H "$(HOST)") package install -s $(BUILD_DIR)/$(S9PK_NAME)
+	$(START_CLI) $(if $(HOST),-H "$(HOST)") package install --trust -s $(BUILD_DIR)/$(S9PK_NAME)
 
 # Never touches builds/: those are releases, some of them signed.
 clean: ## Remove local build outputs (not builds/)

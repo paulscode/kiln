@@ -15,13 +15,12 @@ import (
 const maxEvents = 2000
 
 type Log struct {
-	mu     sync.Mutex
-	path   string
-	hub    *events.Hub
-	items  []model.ActivityEvent // oldest first
-	seq    int64
-	dirty  bool
-	notify func(model.ActivityEvent)
+	mu    sync.Mutex
+	path  string
+	hub   *events.Hub
+	items []model.ActivityEvent // oldest first
+	seq   int64
+	dirty bool
 }
 
 type file struct {
@@ -37,13 +36,6 @@ func Open(path string, hub *events.Hub) *Log {
 		l.items, l.seq = f.Items, f.Seq
 	}
 	return l
-}
-
-// OnEvent registers a callback invoked for every new event (used by notifications).
-func (l *Log) OnEvent(fn func(model.ActivityEvent)) {
-	l.mu.Lock()
-	l.notify = fn
-	l.mu.Unlock()
 }
 
 // Opt adds optional references to an event.
@@ -71,12 +63,8 @@ func (l *Log) Add(kind, level, message string, opts ...Opt) {
 		l.items = append([]model.ActivityEvent(nil), l.items[len(l.items)-maxEvents:]...)
 	}
 	l.dirty = true
-	notify := l.notify
 	l.mu.Unlock()
 	l.hub.Publish("activity", ev)
-	if notify != nil {
-		notify(ev)
-	}
 }
 
 func (l *Log) Info(kind, msg string, opts ...Opt)  { l.Add(kind, "info", msg, opts...) }

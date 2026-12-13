@@ -75,8 +75,13 @@
     starting = true
     estimateAtStart = estimate
     try {
-      job = await api.post<PruneJob>('/storage/prune', request)
-      app.prune = job
+      const started = await api.post<PruneJob>('/storage/prune', request)
+      // The stream may already have reported this job further along (even finished).
+      if (app.prune?.id === started.id) job = app.prune
+      else {
+        job = started
+        app.prune = started
+      }
     } catch (e) {
       toasts.error('Could not start the cleanup', message(e))
     } finally {
@@ -162,7 +167,7 @@
       <button class="btn {job.state === 'running' ? '' : 'primary'}" onclick={close}>{job.state === 'running' ? 'Hide' : 'Done'}</button>
     {:else}
       <button class="btn" onclick={close}>Cancel</button>
-      <button class="btn primary" onclick={run} disabled={starting || estimate <= 0 || (scope === 'types' && !types.length)}><Icon name="trash" size={14} /> Free {estimate > 0 ? bytes(estimate) : 'space'}</button>
+      <button class="btn primary" onclick={run} disabled={starting || estimate <= 0 || (scope === 'types' && !types.length) || (scope === 'keep' && !(keepGb >= 1))}><Icon name="trash" size={14} /> Free {estimate > 0 ? bytes(estimate) : 'space'}</button>
     {/if}
   {/snippet}
 </Dialog>

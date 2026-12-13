@@ -144,9 +144,15 @@ class AppState {
 
   // ───────────── live data ─────────────
 
+  private dayTimer: ReturnType<typeof setInterval> | null = null
+
   private start() {
     this.stop()
     void this.loadOverview()
+    // Roll "today" over at local midnight even on a tab where nothing happens.
+    this.dayTimer = setInterval(() => {
+      if (this.today && localDate(new Date()) !== this.today.date) this.refreshSoon()
+    }, 60_000)
     this.stream = new EventStream({
       url: url('/events'),
       events: GLOBAL_EVENTS,
@@ -179,6 +185,8 @@ class AppState {
   private stop() {
     this.stream?.close()
     this.stream = null
+    if (this.dayTimer) clearInterval(this.dayTimer)
+    this.dayTimer = null
     this.loaded = false
     this.builds.clear()
     this.clients.clear()
@@ -314,16 +322,15 @@ class AppState {
     }, 800)
   }
 
-  /** Keep today's tile honest between overview fetches. */
+  /** Keep today's tile honest between overview fetches. The server counts a build on the day it started. */
   private bumpDay(b: BuildSummary) {
     if (!this.today) return
-    const d = new Date()
-    const local = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    if (local !== this.today.date) {
+    if (localDate(new Date()) !== this.today.date) {
       // The day rolled over while the tab was open: let the server recount.
       this.refreshSoon()
       return
     }
+    if (localDate(new Date(b.startedAt)) !== this.today.date) return
     const t = { ...this.today }
     t.builds++
     if (b.status === 'succeeded') t.succeeded++
@@ -331,10 +338,15 @@ class AppState {
     else t.canceled++
     t.durationMs += b.durationMs
     t.cachedSteps += b.steps.cached
-    t.totalSteps += b.steps.completed
+    t.totalSteps += b.steps.total
     this.today = t
     if (this.week.length) this.week = [...this.week.slice(0, -1), t]
   }
+}
+
+/** `YYYY-MM-DD` in the viewer's time zone, as the server cuts days when given tzOffset. */
+function localDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
 export const app = new AppState()

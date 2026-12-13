@@ -32,6 +32,11 @@
 
   function payload(): NotifyTarget {
     const out: NotifyTarget = { ...t, name: t.name.trim(), url: t.url.trim(), minDurationSec: Math.max(0, minutes || 0) * 60 }
+    // A stored secret belongs to the address it was saved for; a new address needs it again.
+    if (out.url !== target.url) {
+      out.hasSecret = false
+      out.hasToken = false
+    }
     if (secret) {
       if (t.type === 'ntfy') out.token = secret
       else out.secret = secret

@@ -100,6 +100,12 @@ func (a *Authority) load() error {
 	if err != nil {
 		return err
 	}
+	// A reset interrupted between its writes can leave a certificate from one CA beside the
+	// key of another. Treat that as no CA at all: a fresh one is made, and every client was
+	// already revoked by the reset.
+	if pub, ok := cert.PublicKey.(*ecdsa.PublicKey); !ok || !pub.Equal(&key.PublicKey) {
+		return fmt.Errorf("the CA certificate does not match its key: %w", os.ErrNotExist)
+	}
 	a.caCert, a.caKey, a.serverKey = cert, key, sk
 	return nil
 }

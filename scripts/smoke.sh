@@ -40,7 +40,7 @@ section() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 on_host() { ssh -o BatchMode=yes "$host" "$@"; }
 # Runs the script on stdin inside the service container. `attach` rather than `exec`:
-# StartOS 0.4.2.1's start-cli has no `exec`. attach writes a carriage return before the
+# Uses `attach`, which every supported start-cli has. It writes a carriage return before the
 # first line of output, hence the tr.
 in_container() { on_host "sudo start-cli package attach $pkg -n $sub -- sh -s" | tr -d '\r'; }
 
