@@ -127,14 +127,15 @@ node only you use.
 
 - The build port speaks mutual TLS with Kiln's own certificate authority, which never leaves the
   server. A connection without a valid, enrolled and unrevoked certificate never reaches BuildKit.
-  Revoking a client drops its open connections at once. A workstation cannot attach to, or
-  borrow the session of, a build another workstation started.
+  Revoking a client drops its open connections at once. A workstation cannot attach to a build
+  another workstation started, or take over its session stream.
 - Enrollment codes are single-use, expire after 15 minutes and are rate-limited. The enrollment
   command pins the server's public key, so it cannot be redirected to another server.
 - Build steps run in a separate network namespace behind firewall rules. By default they reach
   the internet only; the dashboard's **Settings → Build network** can allow your LAN, or share the
-  service's network. Steps cannot reach or spoof each other. If the private network cannot be set up, builds stay stopped rather than
-  running with fewer protections.
+  service's network. Steps are kept off each other's ports and cannot spoof each other's
+  traffic. If the private network cannot be set up, builds stay stopped rather than running
+  with fewer protections.
 - Kiln mounts only its own two volumes. Build secrets belong in BuildKit's `--secret` mounts;
   build arguments are visible to every enrolled workstation, and masked only in the dashboard.
 - Both interfaces are LAN-only unless you publish them through StartOS. Do not expose the build

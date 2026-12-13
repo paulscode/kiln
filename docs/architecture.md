@@ -26,8 +26,10 @@ A reference for anyone changing Kiln. The JSON shapes are defined in
   spliced byte for byte to BuildKit's socket. A tap reads each request before it is passed on
   (`tap.go`, `claims.go`): the build ref of each `Solve` request is how builds are attributed to
   workstations, and the build and session ids named in each request are claimed by the first
-  workstation to use them. A request naming another workstation's id, a `Solve` while the gate is
-  closed, or anything the tap cannot parse closes the connection. Anything else is HTTP/1.1 and
+  workstation to use them. A request naming another workstation's id (or the ref of a build Kiln
+  recorded for another), a `Solve` while the disk guard holds, a header block that does not open
+  a new stream, or anything the tap cannot parse or grpc-go would refuse closes the connection.
+  (Pauses and the memory guard refuse new connections only, so a bake's running targets finish.) Anything else is HTTP/1.1 and
   reaches only the enrollment endpoints.
 - **governs build steps** (`internal/governor`, `internal/runcshim`): BuildKit runs the shim
   (`/usr/local/bin/kiln-runc`, a link to `kilnd`) in place of runc; for `run`/`create`/`exec` the
@@ -39,8 +41,9 @@ A reference for anyone changing Kiln. The JSON shapes are defined in
   (`10.212.0.0/16`). `KILN-IN` rejects anything from the bridge to the service container itself;
   in isolated mode `KILN-FWD` rejects private, link-local, CGNAT, loopback, multicast and reserved
   ranges and the server's own public IPv4 addresses (from `addresses.json`), except DNS to the
-  container's resolver. Every port on the bridge is set `isolated`, so steps reach the gateway but
-  not each other. If the rules cannot be installed, the engine stays down.
+  container's resolver. Every port on the bridge is set `isolated` (checked four times a second),
+  so steps reach the gateway but not each other. If the rules cannot be installed, the engine
+  stays down.
 - **records builds** (`internal/builds`): follows `ListenBuildHistory` and each build's `Status`
   stream, keeps steps, output (gzip, capped per build) and statistics under `/data/history`, and
   serves live per-build event streams.
@@ -65,7 +68,7 @@ Environment (all optional; the StartOS wrapper sets the first seven):
 | `KILN_BUILDKIT_SOCKET` | `/run/buildkit/buildkitd.sock` | BuildKit's socket |
 | `KILN_RUN_DIR` | `/run/kiln` | generated `buildkitd.toml`, pid file |
 | `KILN_BUILDKITD` | `buildkitd` | the BuildKit daemon binary |
-| `KILN_RUNC`, `KILN_RUNC_SHIM` | `buildkit-runc`, `/usr/local/bin/kiln-runc` | real runc, and the shim BuildKit runs instead |
+| `KILN_RUNC`, `KILN_RUNC_SHIM` | `buildkit-runc`, `/usr/local/bin/kiln-runc` | real runc, and the shim BuildKit runs instead (a link to `kilnd`; its file name must be `kiln-runc`, which is how `kilnd` knows to act as the shim) |
 | `KILN_CGROUP_ROOT` | `/sys/fs/cgroup` | where the `kiln/` cgroup tree is made (`KILN_BUILDS_CGROUP` tells the shim its path) |
 | `KILN_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 

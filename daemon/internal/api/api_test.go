@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,6 +73,20 @@ func TestLoginSessionsAndLockout(t *testing.T) {
 	}
 	if locked, _ := c.locked("8.8.8.8"); locked {
 		t.Fatal("another address was locked out")
+	}
+
+	// With the table full of locked addresses, a new address is still limited.
+	for i := 0; len(c.fails) < maxFailEntries; i++ {
+		ip := fmt.Sprintf("2001:db8:%x::1", i)
+		for j := 0; j < loginFailLimit; j++ {
+			c.recordFailure(ip)
+		}
+	}
+	for i := 0; i < loginFailLimit; i++ {
+		c.recordFailure("203.0.113.7")
+	}
+	if locked, _ := c.locked("203.0.113.7"); !locked {
+		t.Fatal("a full table let a new address guess without limit")
 	}
 }
 

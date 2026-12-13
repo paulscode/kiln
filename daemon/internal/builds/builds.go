@@ -644,6 +644,19 @@ func (s *Store) Attribute(ref, clientID string, connID uint64) {
 	}
 }
 
+// Owner returns the client a recorded build belongs to, or "".
+func (s *Store) Owner(ref string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b, ok := s.builds[ref]; ok {
+		return b.d.ClientID
+	}
+	if a, ok := s.attrib[ref]; ok {
+		return a.clientID
+	}
+	return ""
+}
+
 // ConnClosed forgets a connection so its builds stop being offered for cancel.
 func (s *Store) ConnClosed(connID uint64) {
 	s.mu.Lock()

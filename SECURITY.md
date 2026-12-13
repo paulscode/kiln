@@ -40,9 +40,10 @@ A deviation from any of these is worth reporting.
   The private key is generated on the workstation and never sent anywhere.
 - **Build steps are contained.** They run in their own network namespace that can reach the
   internet but, by default, not private address ranges, other StartOS services, or Kiln's dashboard
-  and build port. If those rules cannot be installed, builds do not run. Build steps cannot reach
-  each other directly, and have no raw sockets (no `CAP_NET_RAW`), so one step cannot spoof
-  traffic to another's. They see only Kiln's own volumes, and run under CPU, memory and process
+  and build port. If those rules cannot be installed, builds do not run. Each step's port on the
+  build bridge is isolated from the others' as it appears (Kiln checks four times a second), and
+  steps have no raw sockets (no `CAP_NET_RAW`), so one step cannot spoof traffic to another's.
+  They see only Kiln's own volumes, and run under CPU, memory and process
   limits.
 - **The dashboard requires a password** (managed through StartOS actions), uses `HttpOnly`,
   `SameSite=Strict` session cookies, requires a CSRF token for every change, throttles failed
@@ -74,9 +75,12 @@ rights:
   disk guard (which looks every 5 seconds) can stop it, briefly affecting every service on the
   server, and one step can use up the process limit all builds share.
 - A BuildKit session id works as a password for that session (secrets, SSH agent, local files).
-  BuildKit keeps them out of build history and provenance, and Kiln refuses a request that uses
-  one belonging to another workstation; but a frontend image a build runs (`# syntax=...`)
-  talks to BuildKit directly, so a session id that leaks by other means is usable from there.
+  Kiln refuses a session stream, or a `Solve` request's own session fields, naming another
+  workstation's session. But BuildKit also accepts a session id inside a build's definition
+  (a local source, or options a frontend passes on), which Kiln does not read, and a frontend
+  image (`# syntax=...`) talks to BuildKit directly. So a session id is protected only by being
+  secret: BuildKit keeps them out of build history and provenance, but anything that passes one
+  to another workstation, such as a `local-sessionid:` build option, makes it usable.
 - The one-line enrollment runs a script served by the node. A node you no longer trust should
   not enroll or renew workstations; remove it from your builders instead.
 

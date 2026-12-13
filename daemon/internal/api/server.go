@@ -282,7 +282,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	// Through StartOS, a plaintext leg would carry the password and a 30-day session in clear.
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" && !strings.EqualFold(proto, "https") {
+	// A Tor onion address is the exception: Tor encrypts it end to end.
+	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" && !strings.EqualFold(proto, "https") && !isOnion(r.Host) {
 		writeError(w, http.StatusForbidden, "insecure", "Sign in over HTTPS: open the dashboard from StartOS with its https:// address")
 		return
 	}
@@ -695,4 +696,12 @@ func (s *Server) Serve(ctx context.Context, handler http.Handler) error {
 		return err
 	}
 	return nil
+}
+
+// isOnion reports whether host (optionally with a port) is a Tor onion address.
+func isOnion(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.HasSuffix(strings.ToLower(strings.TrimSuffix(host, ".")), ".onion")
 }

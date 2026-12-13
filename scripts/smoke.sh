@@ -170,6 +170,41 @@ else
   note "asked the ${src:-?} buildkitd; snapshotter $(sed -n 's/^snapshotter=//p' <<<"$platforms" | head -n 1), network $(sed -n 's/^network=//p' <<<"$platforms" | head -n 1)"
 fi
 
+# Build step containment: a real step must have no CAP_NET_RAW, and its port on the build
+# bridge must be isolated from other steps'. Needs the running engine and internet access
+# (it pulls busybox).
+if [ "$(sed -n 's/^source=//p' <<<"$platforms")" = engine ]; then
+  contain="$(in_container <<EOF 2>/dev/null
+d=\$(mktemp -d)
+printf 'FROM busybox\nRUN grep CapEff /proc/self/status && sleep 4\n' > "\$d/Dockerfile"
+buildctl --addr '$bk_addr' build --frontend dockerfile.v0 --local context="\$d" --local dockerfile="\$d" \
+  --no-cache --progress plain >"\$d/log" 2>&1 &
+b=\$!
+i=0; while [ -z "\$(ls /sys/class/net/kiln0/brif 2>/dev/null)" ] && [ \$i -lt 120 ]; do sleep 0.5; i=\$((i+1)); done
+sleep 1
+for p in /sys/class/net/kiln0/brif/*; do [ -e "\$p/isolated" ] && echo "port=\$(cat \$p/isolated)"; done
+wait \$b; echo "rc=\$?"
+sed -n 's/.*CapEff:[[:space:]]*\([0-9a-f]*\).*/capeff=\1/p' "\$d/log" | head -n 1
+rm -rf "\$d"
+EOF
+)"
+  capeff="$(sed -n 's/^capeff=//p' <<<"$contain")"
+  if [ -z "$capeff" ]; then
+    warn "could not run a test build step (no internet to pull busybox?)"
+  elif [ $(( 0x$capeff & 0x2000 )) -eq 0 ]; then
+    pass "build steps have no CAP_NET_RAW (CapEff $capeff)"
+  else
+    fail "build steps have CAP_NET_RAW (CapEff $capeff): the runc shim did not run"
+  fi
+  if ! grep -q '^port=' <<<"$contain"; then
+    warn "saw no build step on the build bridge"
+  elif ! grep -q '^port=0' <<<"$contain"; then
+    pass "build steps' bridge ports are isolated"
+  else
+    fail "a build step's bridge port is not isolated"
+  fi
+fi
+
 # ── on the volume ──────────────────────────────────────────────────────────
 section "Files the wrapper writes"
 

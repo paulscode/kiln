@@ -121,6 +121,14 @@ func (s *Store) started(ctx context.Context, ctl controlapi.ControlClient, rec *
 	s.mu.Lock()
 	b := s.builds[rec.Ref]
 	created := false
+	if b != nil && !b.running {
+		if t := tsPtr(rec.CreatedAt); t == nil || t.Equal(b.d.StartedAt) {
+			// The same run reported again (the history stream reconnected while BuildKit
+			// still listed the finished build as active): nothing new.
+			s.mu.Unlock()
+			return
+		}
+	}
 	if b == nil || !b.running {
 		// A finished ref seen starting again is a new build: BuildKit accepts a ref that is
 		// no longer running, and replaces its own record of the old one. Kiln does the same

@@ -307,9 +307,11 @@ func Watch(stop <-chan struct{}, mode func() string, onRepair func(error)) {
 
 // IsolatePorts keeps every build step's port on the bridge "isolated", so steps can reach
 // the gateway but not each other, even where bridged traffic bypasses iptables (no
-// br_netfilter). BuildKit adds a port per step; they are checked every second.
+// br_netfilter). BuildKit adds a port per step; they are checked four times a second (a
+// step's container starts after its port is made, so this usually wins the race; build
+// steps also have no raw sockets, so they cannot spoof each other in any case).
 func IsolatePorts(stop <-chan struct{}, onError func(error)) {
-	t := time.NewTicker(time.Second)
+	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
 	reported := false
 	for {

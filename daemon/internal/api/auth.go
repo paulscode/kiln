@@ -220,6 +220,9 @@ func (a *auth) locked(ip string) (bool, int) {
 	defer a.mu.Unlock()
 	f := a.fails[ip]
 	if f == nil {
+		f = a.fails[overflowKey] // an address with no entry of its own shares this one
+	}
+	if f == nil {
 		return false, 0
 	}
 	if wait := time.Until(f.lockUntil); wait > 0 {
@@ -227,6 +230,9 @@ func (a *auth) locked(ip string) (bool, int) {
 	}
 	return false, 0
 }
+
+// overflowKey is where failures are counted when the table has no room for their address.
+const overflowKey = "overflow"
 
 func (a *auth) recordFailure(ip string) {
 	ip = netaddr.Key(ip)
@@ -238,7 +244,7 @@ func (a *auth) recordFailure(ip string) {
 		// Bounded: expired entries are swept by flush; if the table is still full, drop
 		// entries that are not locking anyone out.
 		for k, old := range a.fails {
-			if now.After(old.lockUntil) {
+			if k != overflowKey && now.After(old.lockUntil) {
 				delete(a.fails, k)
 				if len(a.fails) < maxFailEntries/2 {
 					break
@@ -246,7 +252,10 @@ func (a *auth) recordFailure(ip string) {
 			}
 		}
 		if len(a.fails) >= maxFailEntries {
-			return
+			// Still full: count this address under one shared entry, which locks like any
+			// other, rather than let new addresses guess without limit.
+			ip = overflowKey
+			f = a.fails[ip]
 		}
 	}
 	if f == nil || (now.Sub(f.first) > loginFailWindow && now.After(f.lockUntil)) {

@@ -201,6 +201,7 @@ func serve() error {
 	})
 	go netpolicy.IsolatePorts(stop, func(err error) {
 		log.Warn("could not isolate build steps from each other on the build bridge", "error", err)
+		act.Warn("engine.error", "Build steps could not be isolated from each other on the build network: "+err.Error())
 	})
 	go netpolicy.Watch(stop,
 		func() string {

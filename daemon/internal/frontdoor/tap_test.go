@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulscode/kiln/daemon/internal/model"
+
 	controlapi "github.com/moby/buildkit/api/services/control"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
@@ -186,33 +188,20 @@ func BenchmarkTapBulkData(b *testing.B) {
 	}
 }
 
-// rigPolicy runs the tap against the door's real claim rules, for one client's connection.
-func rigPolicy(cl *claims, client string, conn uint64, gate func() string) tapPolicy {
-	return claimPolicy{cl, client, conn, gate}
-}
+// rigPolicy runs the tap against the door's real policy, for one client's connection.
+// Connections sharing a claims table share one door.
+var rigDoors = map[*claims]*Door{}
 
-type claimPolicy struct {
-	cl     *claims
-	client string
-	conn   uint64
-	gate   func() string
-}
-
-func (p claimPolicy) solve(ref string, _ bool, sessions []string) string {
-	if why := p.cl.take("session", p.client, p.conn, sessions...); why != "" {
-		return why
+func rigPolicy(cl *claims, client string, connID uint64, g *gate) tapPolicy {
+	d := rigDoors[cl]
+	if d == nil {
+		d = &Door{claims: cl, gate: &gate{open: true}, attr: &attributor{refs: map[string]string{}}}
+		rigDoors[cl] = d
 	}
-	return p.cl.take("build", p.client, p.conn, ref)
-}
-func (p claimPolicy) newSolve() string {
-	if p.gate != nil {
-		return p.gate()
+	if g != nil {
+		d.gate = g
 	}
-	return ""
-}
-func (p claimPolicy) bridge(ids []string) string { return p.cl.take("build", p.client, p.conn, ids...) }
-func (p claimPolicy) session(ids []string) string {
-	return p.cl.take("session", p.client, p.conn, ids...)
+	return connPolicy{d, &conn{id: connID, clientID: client}}
 }
 
 func bridgeCall(c *clientStream, stream uint32, header, buildID string) {
@@ -228,7 +217,7 @@ func TestTapStopsOneClientActingOnAnothersBuild(t *testing.T) {
 	v := newClientStream()
 	bridgeCall(v, 1, buildIDHeader, "victim-ref")
 	v.solve(3, "victim-ref", false, false, 1)
-	v.headers(5, "/moby.buildkit.v1.Control/Session", false, false, hpack.HeaderField{Name: "X-Docker-Expose-Session-Uuid", Value: "victim-session"})
+	v.headers(5, "/moby.buildkit.v1.Control/Session", false, false, hpack.HeaderField{Name: sessionHeader, Value: "victim-session"})
 	vt := newTap(rigPolicy(cl, "victim", 1, nil))
 	if !vt.feed(v.buf.Bytes()) {
 		t.Fatalf("the victim's own build was refused: %s", vt.why)
@@ -249,7 +238,7 @@ func TestTapStopsOneClientActingOnAnothersBuild(t *testing.T) {
 			msg, _ := (&controlapi.SolveRequest{Ref: "fresh", Session: "victim-session"}).MarshalVT()
 			_ = c.fr.WriteData(1, true, grpcFrame(msg))
 		},
-		"local context from another's session": func(c *clientStream) {
+		"Solve option naming another's session": func(c *clientStream) {
 			c.headers(1, solvePath, false, false)
 			msg, _ := (&controlapi.SolveRequest{Ref: "fresh2", FrontendAttrs: map[string]string{"Local-SessionID:context": "victim-session"}}).MarshalVT()
 			_ = c.fr.WriteData(1, true, grpcFrame(msg))
@@ -298,18 +287,31 @@ func TestTapStopsOneClientActingOnAnothersBuild(t *testing.T) {
 	}
 }
 
-func TestTapHoldsNewBuildsWhileTheGateIsClosed(t *testing.T) {
-	closed := "kiln: paused"
+func TestTapHoldsNewBuildsOnlyWhenTheDiskIsFull(t *testing.T) {
+	g := &gate{open: false, reason: "kiln: paused", held: model.PauseManual}
 	c := newClientStream()
 	c.other(1, "/moby.buildkit.v1.Control/Status", 5)
-	tp := newTap(rigPolicy(newClaims(), "a", 1, func() string { return closed }))
-	if !tp.feed(c.buf.Bytes()) {
-		t.Fatalf("a non-Solve request was refused: %s", tp.why)
-	}
-	c.buf.Reset()
 	c.solve(3, "ref", false, false, 1)
-	if tp.feed(c.buf.Bytes()) || tp.why != closed {
-		t.Fatalf("a Solve went through a closed gate (why %q)", tp.why)
+	// A pause or memory hold lets builds on an open connection start: refusing would also
+	// end the others on it (a bake's targets).
+	if tp := newTap(rigPolicy(newClaims(), "a", 1, g)); !tp.feed(c.buf.Bytes()) {
+		t.Fatalf("refused under a soft hold: %s", tp.why)
+	}
+	g = &gate{open: false, reason: "kiln: disk full", held: model.PauseDisk}
+	tp := newTap(rigPolicy(newClaims(), "a", 1, g))
+	if tp.feed(c.buf.Bytes()) || tp.why != "kiln: disk full" {
+		t.Fatalf("a Solve went through while the disk guard held (why %q)", tp.why)
+	}
+}
+
+func TestTapRefusesARecordedBuildsRefFromAnotherClient(t *testing.T) {
+	cl := newClaims()
+	pol := rigPolicy(cl, "attacker", 9, nil).(connPolicy)
+	pol.d.attr.(*attributor).refs["finished-ref"] = "victim" // Kiln's record, claims long expired
+	c := newClientStream()
+	c.solve(1, "finished-ref", false, false, 1)
+	if tp := newTap(pol); tp.feed(c.buf.Bytes()) {
+		t.Fatal("another client's recorded ref was reused")
 	}
 }
 
@@ -340,5 +342,69 @@ full:
 	now = now.Add(claimGrace + time.Second)
 	if why := cl.take("build", "greedy", 2000, "again"); why != "" {
 		t.Fatalf("expired claims still counted: %s", why)
+	}
+}
+
+func TestTapRefusesStreamReuseAndFieldsTheServerWouldReset(t *testing.T) {
+	cl := newClaims()
+	v := newClientStream()
+	v.solve(1, "victim-ref", false, false, 1)
+	if vt := newTap(rigPolicy(cl, "victim", 1, nil)); !vt.feed(v.buf.Bytes()) {
+		t.Fatalf("victim refused: %s", vt.why)
+	}
+	bad := map[string]func(c *clientStream){
+		// grpc-go resets a stream whose block has an uppercase name, leaving its id reusable.
+		"reset by an invalid name, then reused": func(c *clientStream) {
+			c.headers(1, solvePath, false, false, hpack.HeaderField{Name: "Bad", Value: "x"})
+			bridgeCall(c, 1, buildIDHeader, "victim-ref")
+		},
+		"stream id reused": func(c *clientStream) {
+			c.headers(1, solvePath, false, false)
+			bridgeCall(c, 1, buildIDHeader, "victim-ref")
+		},
+		"stream id going down": func(c *clientStream) {
+			c.other(5, "/moby.buildkit.v1.Control/Info", 1)
+			bridgeCall(c, 3, buildIDHeader, "victim-ref")
+		},
+		"even stream id": func(c *clientStream) { c.other(2, "/moby.buildkit.v1.Control/Info", 1) },
+		"control character": func(c *clientStream) {
+			c.headers(1, "/moby.buildkit.v1.Control/Info", false, false, hpack.HeaderField{Name: "x", Value: "a\x00b"})
+		},
+		"unknown pseudo": func(c *clientStream) {
+			c.headers(1, "/moby.buildkit.v1.Control/Info", false, false, hpack.HeaderField{Name: ":protocol", Value: "x"})
+		},
+		"frame inside block": func(c *clientStream) {
+			c.hb.Reset()
+			_ = c.enc.WriteField(hpack.HeaderField{Name: ":path", Value: "/moby.buildkit.v1.Control/Info"})
+			_ = c.fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: c.hb.Bytes()})
+			_ = c.fr.WritePing(false, [8]byte{})
+		},
+	}
+	for name, build := range bad {
+		a := newClientStream()
+		build(a)
+		at := newTap(rigPolicy(cl, "attacker", 2, nil))
+		if feedInChunks(at, a.buf.Bytes(), rand.New(rand.NewSource(2))) {
+			t.Errorf("%s: was let through", name)
+		}
+	}
+}
+
+func TestAClaimLastsWhileAnyOfItsConnectionsIsOpen(t *testing.T) {
+	cl := newClaims()
+	now := time.Now()
+	cl.now = func() time.Time { return now }
+	if cl.take("build", "a", 1, "r") != "" || cl.take("build", "a", 2, "r") != "" {
+		t.Fatal("the owner could not use its id on two connections")
+	}
+	cl.release(1)
+	now = now.Add(claimGrace + time.Minute)
+	if why := cl.take("build", "b", 3, "r"); why == "" {
+		t.Fatal("an id still in use on the owner's other connection was claimable")
+	}
+	cl.release(2)
+	now = now.Add(claimGrace + time.Second)
+	if why := cl.take("build", "b", 3, "r"); why != "" {
+		t.Fatalf("a released, expired id was still held: %s", why)
 	}
 }

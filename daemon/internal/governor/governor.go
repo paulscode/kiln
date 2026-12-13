@@ -11,7 +11,7 @@
 //	    runc/          the runc shim parks itself here…
 //	    <container>/   …so runc creates each build container's cgroup as a sibling
 //
-// See daemon/shim/kiln-runc for why the shim is needed.
+// See internal/runcshim for why the shim is needed.
 package governor
 
 import (

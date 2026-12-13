@@ -66,6 +66,13 @@ type gate struct {
 	mu     sync.Mutex
 	open   bool
 	reason string
+	held   string // the hold kind behind a closed gate
+}
+
+func (g *gate) Held(kind string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.open && g.held == kind
 }
 
 func (g *gate) Gate() (bool, codes.Code, string) {
@@ -93,6 +100,12 @@ func (a *attributor) Attribute(ref, clientID string, connID uint64) {
 	a.mu.Lock()
 	a.refs[ref] = clientID
 	a.mu.Unlock()
+}
+
+func (a *attributor) Owner(ref string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.refs[ref]
 }
 
 func (a *attributor) ConnClosed(id uint64) {

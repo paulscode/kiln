@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	controlapi "github.com/moby/buildkit/api/services/control"
+	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/http2/hpack"
 )
 
@@ -42,11 +43,13 @@ type tap struct {
 	block    bytes.Buffer
 	endOnHdr bool
 
-	dec      *hpack.Decoder
-	path     string
-	buildIDs []string
-	sessions []string
-	solves   map[uint32]*bytes.Buffer
+	dec       *hpack.Decoder
+	lastOpen  uint32 // highest stream id a HEADERS frame has opened
+	badHeader bool   // the block being decoded has a field grpc-go would refuse
+	path      string
+	buildIDs  []string
+	sessions  []string
+	solves    map[uint32]*bytes.Buffer
 }
 
 // tapPolicy is what the tap asks before letting a request through. Each method returns
@@ -90,7 +93,12 @@ const (
 func newTap(pol tapPolicy) *tap {
 	t := &tap{pol: pol, prefaceLeft: len(clientPreface), solves: map[uint32]*bytes.Buffer{}}
 	t.dec = hpack.NewDecoder(4096, func(f hpack.HeaderField) {
-		// gRPC treats metadata names without regard to case, and so must this.
+		// Refuse whatever grpc-go's framer would refuse. It answers such a block by resetting
+		// only that stream, so a block the tap read but the server never acted on must not
+		// pass either: the two would no longer agree on what each stream is.
+		if !validField(f) {
+			t.badHeader = true
+		}
 		switch strings.ToLower(f.Name) {
 		case ":path":
 			t.path = f.Value
@@ -205,10 +213,40 @@ func (t *tap) unpad(b []byte, priority bool) ([]byte, bool) {
 	return b, true
 }
 
+// validField reports whether grpc-go's HTTP/2 framer accepts a header field: a lowercase
+// token for a name (or one of the request pseudo-headers) and no control characters in the
+// value.
+func validField(f hpack.HeaderField) bool {
+	if strings.HasPrefix(f.Name, ":") {
+		switch f.Name {
+		case ":method", ":scheme", ":path", ":authority":
+		default:
+			return false
+		}
+	} else if f.Name == "" || !httpguts.ValidHeaderFieldName(f.Name) || strings.ToLower(f.Name) != f.Name {
+		return false
+	}
+	return httpguts.ValidHeaderFieldValue(f.Value)
+}
+
 // frame handles one complete frame.
 func (t *tap) frame() {
+	if t.headerOf != 0 && t.ftype != frameContinuation {
+		// HTTP/2 allows nothing between a header block's frames.
+		t.fail("frame inside a header block")
+		return
+	}
 	switch t.ftype {
 	case frameHeaders:
+		// Every header block must open a new stream: a client's stream ids are odd and only
+		// ever increase, and a gRPC client sends no trailers. Anything else (a stream id
+		// used again, perhaps after the server reset it) is refused, so that each request
+		// the server sees is one the tap checked as a new request.
+		if t.stream%2 == 0 || t.stream <= t.lastOpen {
+			t.fail("HEADERS on a stream that is not new")
+			return
+		}
+		t.lastOpen = t.stream
 		frag, ok := t.unpad(t.payload, true)
 		if !ok {
 			t.fail("malformed HEADERS frame")
@@ -259,7 +297,7 @@ func (t *tap) headerFragment(frag []byte) {
 	}
 	// The whole block must go through the decoder even when we do not care about this
 	// stream: HPACK is stateful across the connection.
-	t.path, t.buildIDs, t.sessions = "", t.buildIDs[:0], t.sessions[:0]
+	t.path, t.buildIDs, t.sessions, t.badHeader = "", t.buildIDs[:0], t.sessions[:0], false
 	if _, err := t.dec.Write(t.block.Bytes()); err != nil {
 		t.fail("unreadable header block")
 		return
@@ -271,8 +309,9 @@ func (t *tap) headerFragment(frag []byte) {
 	t.block.Reset()
 	stream := t.headerOf
 	t.headerOf = 0
-	if _, open := t.solves[stream]; open {
-		return // trailers of a Solve whose body is still being read
+	if t.badHeader {
+		t.fail("invalid header field")
+		return
 	}
 	service, method := grpcMethod(t.path)
 	switch {
@@ -343,7 +382,7 @@ func (t *tap) solve(body []byte) {
 		t.fail("malformed Solve request")
 		return
 	}
-	sessions := []string{req.Session}
+	sessions := []string{req.Session, req.SourcePolicySession}
 	for k, v := range req.FrontendAttrs {
 		if strings.HasPrefix(strings.ToLower(k), "local-sessionid:") {
 			sessions = append(sessions, v)

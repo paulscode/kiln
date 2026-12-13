@@ -11,20 +11,29 @@ import (
 // The first client to name an id owns it. That is safe because BuildKit only learns an id
 // from the bytes of the request that registers it, and those bytes pass the owner's tap
 // (and so claim the id) before BuildKit sees them; ids are random, so no one can claim
-// another's in advance. A claim outlives its connection by claimGrace, which covers the
-// time BuildKit takes to tear the build or session down.
+// another's in advance. A claim lasts while any of its client's connections that named it
+// is open, and for claimGrace after the last one closes, which covers the time BuildKit
+// takes to tear the build or session down.
+//
+// Claims are released only when connections close (the tap sees requests, not their
+// replies, so it cannot tell when a build ends). One connection can therefore claim at
+// most maxClaimsPerConn ids; buildx opens a connection per command, far below that.
 type claims struct {
 	mu       sync.Mutex
 	ids      map[string]*claim
-	byCon    map[uint64]int // live claims per open connection
-	byClient map[string]int // all claims (live or in grace) per client
+	byCon    map[uint64]map[string]bool // ids each open connection holds
+	byClient map[string]int             // all claims (live or in grace) per client
 	now      func() time.Time
 }
 
 type claim struct {
 	client  string
-	conn    uint64
-	expires time.Time // zero while its connection is open
+	conns   map[uint64]bool // open connections that named it
+	expires time.Time       // set when the last of conns closes
+}
+
+func (cl *claim) live(now time.Time) bool {
+	return len(cl.conns) > 0 || now.Before(cl.expires)
 }
 
 const (
@@ -35,7 +44,7 @@ const (
 )
 
 func newClaims() *claims {
-	return &claims{ids: map[string]*claim{}, byCon: map[uint64]int{}, byClient: map[string]int{}, now: time.Now}
+	return &claims{ids: map[string]*claim{}, byCon: map[uint64]map[string]bool{}, byClient: map[string]int{}, now: time.Now}
 }
 
 // take claims each id for client on conn, or reports why it cannot. Nothing is claimed
@@ -50,84 +59,87 @@ func (c *claims) take(kind, client string, conn uint64, ids ...string) string {
 			keys = append(keys, kind+"\x00"+id)
 		}
 	}
-	fresh := 0
-	for _, id := range keys {
-		if cl := c.ids[id]; cl != nil && (cl.expires.IsZero() || now.Before(cl.expires)) {
+	newToConn, newToClient := 0, 0
+	for _, k := range keys {
+		cl := c.ids[k]
+		if cl != nil && cl.live(now) {
 			if cl.client != client {
 				return "this " + kind + " belongs to another client"
 			}
+			if !cl.conns[conn] {
+				newToConn++
+			}
 			continue
 		}
-		fresh++
+		newToConn++
+		newToClient++
 	}
-	if fresh > 0 {
-		if c.byCon[conn]+fresh > maxClaimsPerConn {
-			return "too many builds on one connection"
-		}
-		if c.byClient[client]+fresh > maxClaimsPerClient {
+	if len(c.byCon[conn])+newToConn > maxClaimsPerConn {
+		return "too many builds on one connection"
+	}
+	if newToClient > 0 {
+		if c.byClient[client]+newToClient > maxClaimsPerClient || len(c.ids)+newToClient > maxClaims {
 			c.sweepLocked(now)
-			if c.byClient[client]+fresh > maxClaimsPerClient {
-				return "too many builds from this client"
-			}
 		}
-		if len(c.ids)+fresh > maxClaims {
-			c.sweepLocked(now)
-			if len(c.ids)+fresh > maxClaims {
-				return "the build port is too busy"
-			}
+		if c.byClient[client]+newToClient > maxClaimsPerClient {
+			return "too many builds from this client"
+		}
+		if len(c.ids)+newToClient > maxClaims {
+			return "the build port is too busy"
 		}
 	}
-	for _, id := range keys {
-		cl := c.ids[id]
-		if cl != nil && cl.client == client && (cl.expires.IsZero() || now.Before(cl.expires)) {
-			if cl.expires.IsZero() {
-				continue // held by an open connection of the same client
+	held := c.byCon[conn]
+	if held == nil {
+		held = map[string]bool{}
+		c.byCon[conn] = held
+	}
+	for _, k := range keys {
+		cl := c.ids[k]
+		if cl == nil || !cl.live(now) {
+			if cl != nil {
+				c.dropLocked(k, cl)
 			}
-			// Held only by the grace period (not counted against any connection): move it
-			// to this one.
-			cl.expires, cl.conn = time.Time{}, conn
-			c.byCon[conn]++
-			continue
+			cl = &claim{client: client, conns: map[uint64]bool{}}
+			c.ids[k] = cl
+			c.byClient[client]++
 		}
-		if cl != nil { // expired: replaced
-			c.dropLocked(cl)
-		}
-		c.ids[id] = &claim{client: client, conn: conn}
-		c.byCon[conn]++
-		c.byClient[client]++
+		cl.conns[conn] = true
+		cl.expires = time.Time{}
+		held[k] = true
 	}
 	return ""
 }
 
-// release starts the grace period for everything conn claimed.
+// release lets go of conn's hold on its ids; an id no open connection holds any more
+// starts its grace period.
 func (c *claims) release(conn uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.byCon[conn] == 0 {
-		return
-	}
-	exp := c.now().Add(claimGrace)
-	for _, cl := range c.ids {
-		if cl.conn == conn && cl.expires.IsZero() {
-			cl.expires = exp
+	now := c.now()
+	for k := range c.byCon[conn] {
+		cl := c.ids[k]
+		if cl == nil || !cl.conns[conn] {
+			continue
+		}
+		delete(cl.conns, conn)
+		if len(cl.conns) == 0 {
+			cl.expires = now.Add(claimGrace)
 		}
 	}
 	delete(c.byCon, conn)
-	c.sweepLocked(c.now())
+	c.sweepLocked(now)
 }
 
 func (c *claims) sweepLocked(now time.Time) {
-	for id, cl := range c.ids {
-		if !cl.expires.IsZero() && !now.Before(cl.expires) {
-			delete(c.ids, id)
-			c.dropLocked(cl)
+	for k, cl := range c.ids {
+		if !cl.live(now) {
+			c.dropLocked(k, cl)
 		}
 	}
 }
 
-// dropLocked removes a claim (already in grace, so not counted per connection) from its
-// client's count.
-func (c *claims) dropLocked(cl *claim) {
+func (c *claims) dropLocked(k string, cl *claim) {
+	delete(c.ids, k)
 	if c.byClient[cl.client]--; c.byClient[cl.client] <= 0 {
 		delete(c.byClient, cl.client)
 	}

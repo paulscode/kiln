@@ -119,7 +119,7 @@ Kiln answers with a gRPC status and a message starting `kiln:`; buildx prints bo
 Two failures carry no `kiln:` message:
 
 - **`error reading from server: EOF` or a reset connection** as a build starts: Kiln closed the
-  connection, either because the node was paused or held while this connection was already open
+  connection, either because the disk guard tripped while this connection was already open
   (retry, and expect the refusal above), or because the request named a build or session that
   belongs to another workstation. The owner's dashboard shows the reason under **Activity**.
 - **`ping: permission denied` (or "operation not permitted")** in a `RUN` step: build steps have

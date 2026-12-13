@@ -36,12 +36,14 @@ import (
 	"github.com/paulscode/kiln/daemon/internal/activity"
 	"github.com/paulscode/kiln/daemon/internal/addresses"
 	"github.com/paulscode/kiln/daemon/internal/clients"
+	"github.com/paulscode/kiln/daemon/internal/model"
 	"github.com/paulscode/kiln/daemon/internal/netaddr"
 	"github.com/paulscode/kiln/daemon/internal/pki"
 )
 
 const (
 	maxPending       = 256
+	maxPendingPerKey = 16 // per address (IPv6: per /64), so one stranger cannot use them all
 	handshakeTimeout = 10 * time.Second
 	copyBufferSize   = 128 << 10
 )
@@ -50,12 +52,16 @@ const (
 // gives the gRPC status code and message to answer the client with.
 type Gate interface {
 	Gate() (open bool, code codes.Code, reason string)
+	// Held reports whether a hold of this kind (model.Pause*) is on.
+	Held(kind string) bool
 }
 
 // Attributor learns which client connection asked for which build.
 type Attributor interface {
 	Attribute(ref, clientID string, connID uint64)
 	ConnClosed(connID uint64)
+	// Owner returns the client a recorded build belongs to, or "".
+	Owner(ref string) string
 }
 
 type conn struct {
@@ -101,6 +107,7 @@ type Door struct {
 	rejectSeen map[string]time.Time
 	rejectLog  *activity.Throttle
 	pending    chan struct{} // slots for connections not yet authenticated
+	pendingBy  map[string]int
 	claims     *claims
 }
 
@@ -127,6 +134,7 @@ func New(o Options) *Door {
 		rejectSeen: map[string]time.Time{},
 		rejectLog:  activity.NewThrottle(20),
 		pending:    make(chan struct{}, maxPending),
+		pendingBy:  map[string]int{},
 		claims:     newClaims(),
 		httpLn:     newChanListener(),
 	}
@@ -215,15 +223,26 @@ func (d *Door) Serve(ctx context.Context) error {
 			time.Sleep(250 * time.Millisecond)
 			continue
 		}
-		// At most maxPending connections may sit before authentication; past that, new ones
-		// are closed at once rather than let a stranger hold open file descriptors.
-		select {
-		case d.pending <- struct{}{}:
-		default:
+		// At most maxPending connections may sit before authentication, and maxPendingPerKey
+		// from one address; past that, new ones are closed at once rather than let a
+		// stranger hold open file descriptors or crowd out enrolled workstations.
+		key := netaddr.Key(remoteIP(raw.RemoteAddr()))
+		d.rejectMu.Lock()
+		full := d.pendingBy[key] >= maxPendingPerKey
+		if !full {
+			select {
+			case d.pending <- struct{}{}:
+				d.pendingBy[key]++
+			default:
+				full = true
+			}
+		}
+		d.rejectMu.Unlock()
+		if full {
 			raw.Close()
 			continue
 		}
-		go d.handle(ctx, raw, cfg)
+		go d.handle(ctx, raw, cfg, key)
 	}
 }
 
@@ -235,11 +254,16 @@ func remoteIP(addr net.Addr) string {
 	return host
 }
 
-func (d *Door) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
+func (d *Door) handle(ctx context.Context, raw net.Conn, cfg *tls.Config, key string) {
 	var released bool
 	release := func() {
 		if !released {
 			released = true
+			d.rejectMu.Lock()
+			if d.pendingBy[key]--; d.pendingBy[key] <= 0 {
+				delete(d.pendingBy, key)
+			}
+			d.rejectMu.Unlock()
 			<-d.pending
 		}
 	}
@@ -429,6 +453,11 @@ type connPolicy struct {
 }
 
 func (p connPolicy) solve(ref string, internal bool, sessions []string) string {
+	// A ref Kiln has a record of belongs to that record's client, finished or not: using
+	// it again would replace the record (and its logs) with the new build's.
+	if owner := p.d.attr.Owner(ref); ref != "" && owner != "" && owner != p.c.clientID {
+		return "this build belongs to another client"
+	}
 	if why := p.d.claims.take("session", p.c.clientID, p.c.id, sessions...); why != "" {
 		return why
 	}
@@ -441,11 +470,16 @@ func (p connPolicy) solve(ref string, internal bool, sessions []string) string {
 	return ""
 }
 
-// newSolve keeps a paused or guarded node from starting builds on a connection that was
-// opened before the gate closed.
+// newSolve keeps a node whose disk is nearly full from starting builds on a connection
+// that was opened before the disk guard tripped. Refusing closes the whole connection,
+// which also ends the other builds on it (a bake's targets share one), so the softer holds
+// (a pause, the memory guard) only refuse new connections and let these finish.
 func (p connPolicy) newSolve() string {
-	if open, _, reason := p.d.gate.Gate(); !open {
-		return reason
+	if p.d.gate.Held(model.PauseDisk) {
+		if _, _, reason := p.d.gate.Gate(); reason != "" {
+			return reason
+		}
+		return "kiln: this build node is paused: its disk is nearly full"
 	}
 	return ""
 }
