@@ -8,6 +8,10 @@ repository can do it without further instructions.
 architecture natively, so to use it you build with a buildx builder that contains it, typically
 by setting `BUILDX_BUILDER`.
 
+Why it matters: an aarch64 StartOS package that compiles CUDA code took 2 h 49 min under QEMU
+on an x86_64 workstation, and 17 min on a Kiln node (both builds with an empty cache). If a
+build that used to take hours now takes minutes, it ran natively.
+
 ## 1. Find the builder
 
 Kiln does not install anything on the workstation. Enrolling a workstation (a person does that

@@ -12,6 +12,14 @@ packages included, normally compile the foreign architecture under QEMU emulatio
 times slower than native. Add a Kiln server to a buildx builder on your workstation and those
 builds run on the server's real CPU instead, with the build cache kept warm between builds.
 
+For example, the aarch64 image of a StartOS package that compiles llama.cpp with CUDA, both
+builds with an empty cache:
+
+| Where the aarch64 image was built | Time |
+| --- | --- |
+| x86_64 workstation (Core i9-10850K, 20 threads), QEMU emulation | 2 h 49 min |
+| Kiln on an aarch64 StartOS server (NVIDIA GB10) | 17 min |
+
 Nothing in your projects changes. `docker buildx build --platform linux/arm64 …` and
 `start-cli s9pk pack` work exactly as before; buildx sends each platform to the node that runs it
 natively.
