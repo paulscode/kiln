@@ -67,8 +67,13 @@ platform the node cannot run natively is refused.
 
 ## Getting started
 
-1. Install Kiln on your StartOS server (0.4.3 or newer) and open its dashboard. The password is under the
-   service's **Actions → Dashboard Password**.
+1. Install Kiln on your StartOS server (0.4.3 or newer), either way:
+   - from the PaulsCode.Com registry: in StartOS, **Marketplace → add registry →**
+     `https://start9.paulscode.com`, then install **Kiln** (under Developer Tools);
+   - or download `kiln-040.s9pk` from [Releases](https://github.com/paulscode/kiln/releases)
+     and upload it with StartOS's **Sideload**. One file covers x86_64, aarch64 and riscv64.
+
+   Open its dashboard; the password is under the service's **Actions → Dashboard Password**.
 2. In the dashboard, go to **Clients → Add client**, name your workstation, and run the one-line
    command it shows on that workstation. The command creates a key that never leaves your
    machine, has Kiln sign it with the one-time code in the URL, and creates a buildx builder named
