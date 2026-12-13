@@ -90,11 +90,8 @@ export const STALE_REPEATS = 2
 /**
  * Wrap a health check's `fn` so a run that never returns cannot wedge it.
  *
- * start-sdk 4.x awaits `fn()` with no limit and only looks at its abort signal
- * once `fn()` returns; when a service stops, every check is waited on before
- * the daemon it requires is signalled. So one `fn()` that never returns freezes
- * its check for the life of the service and later blocks every stop, update
- * and restart, before kilnd is ever told to stop its builds.
+ * The SDK awaits `fn()` with no limit, so one run that never returns would
+ * leave the check showing its last answer for the life of the service.
  *
  * At most one run is outstanding. If the previous one is still pending when the
  * check fires again, this waits on that run again rather than starting another.

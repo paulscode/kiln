@@ -51,8 +51,9 @@ Copy the top-level `Digest:` and confirm the three platforms are listed.
 
 `@start9labs/start-sdk` is pinned in `package.json`. After a bump, `make check` must pass, and
 read the SDK's changelog for changes to health checks, interfaces and actions. The Makefile
-prefers `start-cli-2.8.0` when it is on `PATH`; pick the start-cli matching the oldest StartOS
-version you support, and keep `osVersion` in `startos/manifest/index.ts` in step.
+prefers `start-cli-3.0.0` when it is on `PATH`. The manifest sets no `osVersion`, so the SDK
+stamps the StartOS version it requires (0.4.3 for start-sdk 5); never add an explicit one lower
+than that.
 
 ## Dashboard dependencies
 

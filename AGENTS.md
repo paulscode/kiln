@@ -23,7 +23,8 @@ The packaging guide is at <https://docs.start9.com/packaging>. Keep `README.md` 
 - **Do not `COPY` a new path in the Dockerfile without adding it to `.dockerignore`.** That file is an allowlist; a path missing from it is not in the build context.
 - **Do not expect to build Kiln itself on riscv64.** The `web` stage runs on the build machine and Vite's native toolchain has no riscv64 build. The riscv64 image builds fine from x86_64 or aarch64.
 - **Do not rebuild a release that has been signed.** `make test-builds` and `make release-builds` refuse when `builds/<version>/SHA256SUMS.asc` exists, because the signature covers the bytes already there. Bump the version instead.
-- **Do not give a health check a function that can fail to return.** start-sdk 4.x waits on it without limit, and a stuck check blocks stop, restart and update. Wrap it in `bounded` (`startos/utils.ts`).
+- **Do not give a health check a function that can fail to return.** A run that never returns leaves the check frozen on its last answer. Wrap it in `bounded` (`startos/utils.ts`).
+- **Do not add an explicit `osVersion` to the manifest.** start-sdk 5 stamps the StartOS version it requires (0.4.3); an explicit lower value would offer the package to servers that cannot run it.
 - **Do not renumber `startos/i18n/dictionaries/default.ts`.** Translations are keyed by those indices. A new string takes the next free index and gets an entry in all four languages in `translations.ts`; `${name}` placeholders stay exactly as written.
 - **Do not rename an action without clearing its task.** The install task's key is `kiln:dashboard-password`; a renamed action leaves the old task behind unless a migration calls `sdk.action.clearTask`.
 - **Do not use `start-cli package exec` in scripts.** StartOS 0.4.2.1 does not have it. Use `attach`, and strip the carriage return it writes before the first line of output.

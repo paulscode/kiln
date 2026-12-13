@@ -10,9 +10,6 @@ export const manifest = setupManifest({
   marketingUrl: 'https://github.com/paulscode/kiln',
   donationUrl: null,
   description: { short, long },
-  // Stated rather than left to the SDK's default, so the registry never offers
-  // a release to a server older than the one it was tested on.
-  osVersion: '0.4.2',
   // `main`: settings, certificates, clients and build history; backed up.
   // `cache`: BuildKit's state; large, rebuildable, and never backed up.
   volumes: ['main', 'cache'],
@@ -40,5 +37,5 @@ export const manifest = setupManifest({
   // `virtualNetworking` is deliberately not set. It grants /dev/net/tun, which
   // Kiln does not use: BuildKit's bridge network needs only the network
   // capabilities every StartOS service already has inside its own container.
-  // Tested with the flag off on StartOS 0.4.2.1 (aarch64) and 0.4.3 (x86_64).
+  // Tested with the flag off on StartOS 0.4.3 (x86_64 and aarch64).
 })

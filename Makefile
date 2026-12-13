@@ -24,10 +24,10 @@
 # Images for architectures other than the builder's own are built under QEMU emulation
 # unless that builder has a native node for them (a Kiln node, for instance).
 #
-# START_CLI defaults to start-cli-2.8.0 when present (it matches StartOS 0.4.2); override
+# START_CLI defaults to start-cli-3.0.0 when present (start-sdk 5 packages need 3.x); override
 # with START_CLI=... to use another.
 
-START_CLI ?= $(shell command -v start-cli-2.8.0 2>/dev/null || echo start-cli)
+START_CLI ?= $(shell command -v start-cli-3.0.0 2>/dev/null || echo start-cli)
 # Resolved by the shell, which skips non-executables: make execs the first PATH match.
 NODE ?= $(shell command -v node)
 GO ?= go

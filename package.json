@@ -3,7 +3,7 @@
   "private": true,
   "license": "MIT",
   "dependencies": {
-    "@start9labs/start-sdk": "4.1.0"
+    "@start9labs/start-sdk": "5.0.1"
   },
   "overrides": {
     "@start9labs/start-sdk": "$@start9labs/start-sdk"

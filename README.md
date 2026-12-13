@@ -44,8 +44,8 @@ builder.
 
 | Architecture | Status |
 | --- | --- |
-| x86_64 | Tested on StartOS 0.4.2 and 0.4.3 |
-| aarch64 | Tested on StartOS 0.4.2.1 |
+| x86_64 | Tested on StartOS 0.4.3 |
+| aarch64 | Tested on StartOS 0.4.3 (NVIDIA GB10) |
 | riscv64 | **Untested.** The image is built and its binaries are checked under emulation, but no riscv64 server has run Kiln yet. If you have one, please try it and [open an issue](https://github.com/paulscode/kiln/issues) with what you find, working or not. |
 
 A Kiln node builds only for its own architecture. It never falls back to emulation: a build for a
@@ -53,7 +53,7 @@ platform the node cannot run natively is refused.
 
 ## Getting started
 
-1. Install Kiln on your StartOS server and open its dashboard. The password is under the
+1. Install Kiln on your StartOS server (0.4.3 or newer) and open its dashboard. The password is under the
    service's **Actions → Dashboard Password**.
 2. In the dashboard, go to **Clients → Add client**, name your workstation, and run the one-line
    command it shows on that workstation. The command creates a key that never leaves your
