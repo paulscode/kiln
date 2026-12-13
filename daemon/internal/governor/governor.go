@@ -263,7 +263,7 @@ func (g *Governor) memoryCeilingLocked(total int64) int64 {
 	case model.MemoryFixed:
 		return g.limits.MemoryBytes
 	}
-	ceil := total - g.limits.MemoryReserveBytes
+	ceil := total - reserveFor(g.limits.MemoryReserveBytes, total)
 	if g.limits.MemoryBytes > 0 && g.limits.MemoryBytes < ceil {
 		ceil = g.limits.MemoryBytes
 	}
@@ -289,7 +289,7 @@ func (g *Governor) targetMemoryLocked() int64 {
 	if held < 0 {
 		held = 0
 	}
-	want := avail + held - g.limits.MemoryReserveBytes
+	want := avail + held - reserveFor(g.limits.MemoryReserveBytes, total)
 	if want > ceil {
 		want = ceil
 	}
@@ -580,6 +580,32 @@ func (g *Governor) CgroupParent() string {
 		return ""
 	}
 	return "kiln/builds"
+}
+
+// reserveFor is the safety margin actually applied: never more than half the machine, so a
+// mistyped margin cannot leave builds nothing at all.
+func reserveFor(reserve, total int64) int64 {
+	if total > 0 && reserve > total/2 {
+		return total / 2
+	}
+	return reserve
+}
+
+// The memory guard holds new builds while the automatic cap is below the hold threshold and
+// releases them once it is back above the release threshold.
+const (
+	memHoldBelow    = int64(1) << 30
+	memReleaseAbove = int64(2) << 30
+)
+
+// MemoryThresholds returns the hold and release thresholds for a given ceiling (the most the
+// automatic cap can be). Under a low ceiling the fixed thresholds could be out of reach, so
+// they scale down with it: a hold can always be released.
+func MemoryThresholds(ceiling int64) (holdBelow, releaseAbove int64) {
+	if ceiling > 0 && memReleaseAbove > ceiling*3/4 {
+		return ceiling / 3, ceiling * 3 / 4
+	}
+	return memHoldBelow, memReleaseAbove
 }
 
 // Room is the memory builds may use right now under the automatic cap (what is free plus

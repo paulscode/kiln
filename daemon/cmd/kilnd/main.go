@@ -206,15 +206,9 @@ func serve() error {
 	// The memory guard. In automatic mode builds take turns with the server's other heavy
 	// users (an LLM, say): while those hold the memory, new builds are refused with the reason
 	// instead of starting and being killed part way; when it is free again they are accepted.
-	const memHoldBelow, memReleaseAbove = int64(1) << 30, int64(2) << 30
 	memoryGuard := func() {
 		room, ceiling, ok := gov.Room()
-		// On a small machine, or under a low "never more than", the fixed thresholds could
-		// be out of reach: scale them so the hold can always be released again.
-		holdBelow, releaseAbove := memHoldBelow, memReleaseAbove
-		if ceiling > 0 && releaseAbove > ceiling*3/4 {
-			holdBelow, releaseAbove = ceiling/3, ceiling*3/4
-		}
+		holdBelow, releaseAbove := governor.MemoryThresholds(ceiling)
 		held := eng.Held(model.PauseMemory)
 		switch {
 		case ok && !held && room < holdBelow:
